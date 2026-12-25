@@ -1,11 +1,13 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
+import hashlib
 import json
 from pathlib import Path
 
 import aws_cdk as cdk
 import pytest
-from aws_cdk.assertions import Capture, Match, Template
+from aws_cdk.assertions import Annotations, Capture, Match, Template
+from cdk_nag import AwsSolutionsChecks
 
 from pfb_cdk.pfb_stack import PublicFileBrowserStack
 
@@ -73,7 +75,10 @@ def test_visible_storage_classes_parameter(template: Template):
         "VisibleStorageClasses",
         {
             "Type": "String",
-            "Default": "STANDARD,STANDARD_IA,ONEZONE_IA,REDUCED_REDUNDANCY",
+            "Default": (
+                "STANDARD,STANDARD_IA,ONEZONE_IA,REDUCED_REDUNDANCY,"
+                "INTELLIGENT_TIERING,GLACIER_IR"
+            ),
             "AllowedPattern": "^[A-Z_]+(,[A-Z_]+)*$",
         },
     )
@@ -117,22 +122,35 @@ def test_buckets_are_encrypted_and_versioned(template: Template):
     )
 
 
-def test_buckets_expire_noncurrent_versions_after_90_days(template: Template):
-    template.all_resources_properties(
-        "AWS::S3::Bucket",
-        {
-            "LifecycleConfiguration": {
-                "Rules": [
-                    Match.object_like(
-                        {
-                            "Status": "Enabled",
-                            "NoncurrentVersionExpiration": {"NoncurrentDays": 90},
-                        }
-                    )
-                ]
+def test_buckets_expire_old_data(template: Template):
+    rules = {
+        _bucket_name_prefix(bucket): bucket["Properties"]["LifecycleConfiguration"][
+            "Rules"
+        ]
+        for bucket in template.find_resources("AWS::S3::Bucket").values()
+    }
+    abort = {"AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}}
+    keep_versions = {
+        "Id": "DeleteOldVersionAfter90Days",
+        "Status": "Enabled",
+        "NoncurrentVersionExpiration": {"NoncurrentDays": 90},
+        **abort,
+    }
+    # Only logs expire while current. Expiring current objects in either of the
+    # other buckets would delete the site or the shared files.
+    assert rules == {
+        "public-file-browser-website-": [keep_versions],
+        "public-file-browser-files-": [keep_versions],
+        "public-file-browser-logging-": [
+            {
+                "Id": "DeleteLogsAfter90Days",
+                "Status": "Enabled",
+                "ExpirationInDays": 90,
+                "NoncurrentVersionExpiration": {"NoncurrentDays": 7},
+                **abort,
             }
-        },
-    )
+        ],
+    }
 
 
 def test_only_the_logging_bucket_is_retained_on_delete(template: Template):
@@ -152,12 +170,22 @@ def test_only_the_logging_bucket_is_retained_on_delete(template: Template):
     }, by_policy
 
 
-def test_no_cloudwatch_log_group_is_created(template: Template):
-    # The seeding Lambda deliberately produces no CloudWatch logs: a log group
-    # created during stack deletion cannot be cleaned up automatically. CDK's
-    # @aws-cdk/aws-lambda:useCdkManagedLogGroup feature flag would synthesize a
-    # Retain-policy log group, so it is switched off in cdk.json.
-    template.resource_count_is("AWS::Logs::LogGroup", 0)
+def test_seed_log_group_is_deleted_with_the_stack(template: Template):
+    # CDK's @aws-cdk/aws-lambda:useCdkManagedLogGroup feature flag would add a
+    # second, Retain-policy group, so it is switched off in cdk.json.
+    template.resource_count_is("AWS::Logs::LogGroup", 1)
+    template.has_resource(
+        "AWS::Logs::LogGroup",
+        {"DeletionPolicy": "Delete", "Properties": {"RetentionInDays": 90}},
+    )
+    ((log_group_id, _),) = template.find_resources("AWS::Logs::LogGroup").items()
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {"LoggingConfig": {"LogGroup": {"Ref": log_group_id}}},
+    )
+    # Permission to create the group would let the function's last run, during
+    # stack deletion, bring it back.
+    assert "logs:CreateLogGroup" not in json.dumps(template.to_json())
 
 
 def test_files_bucket_has_cors_rule_bound_to_cross_origin_parameter(template: Template):
@@ -249,21 +277,23 @@ def test_single_origin_access_control(template: Template):
     )
 
 
-def test_distribution_uses_caching_optimized_managed_policy(template: Template):
-    # 658327ea-f89d-4fab-a63d-7e88639e58f6 is the AWS managed "CachingOptimized"
-    # cache policy - the same ID the SAM template hard-codes.
+def _distribution_config(template: Template) -> dict:
+    (distribution,) = template.find_resources("AWS::CloudFront::Distribution").values()
+    return distribution["Properties"]["DistributionConfig"]
+
+
+def test_removed_files_leave_the_cache_quickly(template: Template):
     template.has_resource_properties(
-        "AWS::CloudFront::Distribution",
+        "AWS::CloudFront::CachePolicy",
         {
-            "DistributionConfig": Match.object_like(
-                {
-                    "DefaultCacheBehavior": Match.object_like(
-                        {"CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6"}
-                    )
-                }
+            "CachePolicyConfig": Match.object_like(
+                {"MinTTL": 0, "DefaultTTL": 300, "MaxTTL": 86400}
             )
         },
     )
+    (policy_id,) = template.find_resources("AWS::CloudFront::CachePolicy")
+    default = _distribution_config(template)["DefaultCacheBehavior"]
+    assert default["CachePolicyId"] == {"Ref": policy_id}
 
 
 def test_distribution_has_pfb_for_s3_behavior(template: Template):
@@ -295,9 +325,9 @@ def test_distribution_security_settings(template: Template):
             "DistributionConfig": Match.object_like(
                 {
                     "DefaultRootObject": "pfb_for_s3/index.html",
-                    "IPV6Enabled": False,
+                    "IPV6Enabled": True,
                     "PriceClass": "PriceClass_100",
-                    "HttpVersion": "http2",
+                    "HttpVersion": "http2and3",
                     "DefaultCacheBehavior": Match.object_like(
                         {"ViewerProtocolPolicy": "redirect-to-https"}
                     ),
@@ -378,65 +408,58 @@ def test_logging_bucket_grants_log_delivery_service_write(template: Template):
     )
 
 
-def test_response_headers_policy_security_headers(template: Template):
-    template.resource_count_is("AWS::CloudFront::ResponseHeadersPolicy", 1)
-    template.has_resource_properties(
-        "AWS::CloudFront::ResponseHeadersPolicy",
-        {
-            "ResponseHeadersPolicyConfig": Match.object_like(
-                {
-                    "SecurityHeadersConfig": {
-                        "StrictTransportSecurity": {
-                            "AccessControlMaxAgeSec": 31536000,
-                            "IncludeSubdomains": True,
-                            "Preload": True,
-                            "Override": True,
-                        },
-                        "ContentTypeOptions": {"Override": True},
-                        "ReferrerPolicy": {
-                            "ReferrerPolicy": "strict-origin-when-cross-origin",
-                            "Override": True,
-                        },
-                        "FrameOptions": {"FrameOption": "DENY", "Override": True},
-                    }
-                }
-            )
-        },
-    )
+def _headers_for(template: Template, behavior: dict) -> dict:
+    policies = template.find_resources("AWS::CloudFront::ResponseHeadersPolicy")
+    policy = policies[behavior["ResponseHeadersPolicyId"]["Ref"]]
+    return policy["Properties"]["ResponseHeadersPolicyConfig"]["SecurityHeadersConfig"]
 
 
-def test_both_cache_behaviors_attach_the_security_headers_policy(template: Template):
-    capture = Capture()
-    template.has_resource_properties(
-        "AWS::CloudFront::Distribution",
-        {
-            "DistributionConfig": Match.object_like(
-                {
-                    "DefaultCacheBehavior": Match.object_like(
-                        {"ResponseHeadersPolicyId": capture}
-                    ),
-                }
-            )
-        },
-    )
-    default_behavior_policy_ref = capture.as_object()
+def test_every_behavior_sends_the_security_headers(template: Template):
+    config = _distribution_config(template)
+    (site_behavior,) = config["CacheBehaviors"]
+    for behavior in (config["DefaultCacheBehavior"], site_behavior):
+        headers = dict(_headers_for(template, behavior))
+        del headers["ContentSecurityPolicy"]
+        assert headers == {
+            "StrictTransportSecurity": {
+                "AccessControlMaxAgeSec": 31536000,
+                "IncludeSubdomains": True,
+                "Override": True,
+            },
+            "ContentTypeOptions": {"Override": True},
+            "ReferrerPolicy": {
+                "ReferrerPolicy": "strict-origin-when-cross-origin",
+                "Override": True,
+            },
+            "FrameOptions": {"FrameOption": "DENY", "Override": True},
+        }
 
-    template.has_resource_properties(
-        "AWS::CloudFront::Distribution",
-        {
-            "DistributionConfig": Match.object_like(
-                {
-                    "CacheBehaviors": Match.array_with(
-                        [
-                            Match.object_like(
-                                {"ResponseHeadersPolicyId": default_behavior_policy_ref}
-                            )
-                        ]
-                    ),
-                }
-            )
-        },
+
+def test_uploaded_files_cannot_run_scripts(template: Template):
+    # Uploaded files share the site's origin: without this, script in an
+    # uploaded HTML file could take over the site for whoever opens it.
+    behavior = _distribution_config(template)["DefaultCacheBehavior"]
+    csp = _headers_for(template, behavior)["ContentSecurityPolicy"]
+    assert csp["Override"] is True
+    assert "script-src 'none'" in csp["ContentSecurityPolicy"].split("; ")
+
+
+def test_site_content_security_policy(template: Template):
+    (behavior,) = _distribution_config(template)["CacheBehaviors"]
+    csp = _headers_for(template, behavior)["ContentSecurityPolicy"]
+    policy = json.dumps(csp["ContentSecurityPolicy"])
+    assert "default-src 'none'; script-src 'self';" in policy
+    assert "unsafe-inline" not in policy
+    assert "https://cognito-identity." in policy
+    # Listings come straight from S3, so its address has to be allowed.
+    files_bucket_id = next(
+        logical_id
+        for logical_id, bucket in template.find_resources("AWS::S3::Bucket").items()
+        if _bucket_name_prefix(bucket) == "public-file-browser-files-"
     )
+    assert {"Fn::GetAtt": [files_bucket_id, "RegionalDomainName"]} in csp[
+        "ContentSecurityPolicy"
+    ]["Fn::Join"][1]
 
 
 # ----------------------------------------------------------------------
@@ -449,7 +472,7 @@ def test_seed_lambda_runtime_and_architecture(template: Template):
             "Runtime": "python3.13",
             "Architectures": ["arm64"],
             "Handler": "app.handler",
-            "Timeout": 30,
+            "Timeout": 120,
             "Environment": {"Variables": {"LOGURU_LEVEL": "INFO"}},
         },
     )
@@ -471,24 +494,21 @@ def test_seed_lambda_role_has_no_basic_execution_managed_policy(template: Templa
     ), "seed Lambda's role must not carry AWSLambdaBasicExecutionRole"
 
 
-def test_seed_lambda_role_can_read_write_delete_website_bucket(template: Template):
-    template.has_resource_properties(
-        "AWS::IAM::Policy",
-        {
-            "PolicyDocument": {
-                "Statement": Match.array_with(
-                    [
-                        Match.object_like(
-                            {
-                                "Action": Match.array_with(["s3:DeleteObject*"]),
-                                "Effect": "Allow",
-                            }
-                        )
-                    ]
-                )
-            }
-        },
-    )
+def test_seed_lambda_role_permissions(template: Template):
+    (statements,) = [
+        policy["Properties"]["PolicyDocument"]["Statement"]
+        for policy in template.find_resources("AWS::IAM::Policy").values()
+        if "s3:PutObject" in json.dumps(policy)
+    ]
+    actions = {statement["Sid"]: statement["Action"] for statement in statements}
+    assert actions == {
+        "ListWebsiteBucket": ["s3:ListBucket", "s3:ListBucketVersions"],
+        "PublishWebsite": "s3:PutObject",
+        "EmptyWebsiteBucketOnDelete": ["s3:DeleteObject", "s3:DeleteObjectVersion"],
+        "WriteLogs": ["logs:CreateLogStream", "logs:PutLogEvents"],
+        "RefreshCachedSite": "cloudfront:CreateInvalidation",
+    }
+    assert all(statement["Resource"] != "*" for statement in statements)
 
 
 def test_seed_custom_resource_properties(template: Template):
@@ -506,7 +526,14 @@ def test_seed_custom_resource_properties(template: Template):
         "FilesBucketName",
         "FilesOpenMode",
         "VisibleStorageClasses",
+        "DistributionId",
+        "SiteBundleHash",
     }, sorted(properties)
+
+    # The digest is what makes CloudFormation publish a rebuilt site.
+    bundle = Path(__file__).resolve().parents[3] / "sam/seed_s3_data/website.zip"
+    digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
+    assert properties["SiteBundleHash"] == digest
 
     assert properties["SiteName"] == {"Ref": "SiteName"}
     assert properties["IdentityPoolId"] == {"Ref": "CognitoIdentityPool"}
@@ -612,3 +639,80 @@ def test_file_browser_url_output_uses_distribution_domain_name(template: Templat
         "FileBrowserURL",
         {"Value": Match.object_like({"Fn::Join": Match.any_value()})},
     )
+
+
+# ----------------------------------------------------------------------
+# Alerts
+# ----------------------------------------------------------------------
+_ALERT_RESOURCE_TYPES = [
+    "AWS::Budgets::Budget",
+    "AWS::CloudWatch::Alarm",
+    "AWS::SNS::Subscription",
+    "AWS::SNS::Topic",
+    "AWS::SNS::TopicPolicy",
+]
+
+
+@pytest.mark.parametrize("resource_type", _ALERT_RESOURCE_TYPES)
+def test_alerts_exist_only_with_an_email(template: Template, resource_type: str):
+    ((name, condition),) = template.to_json()["Conditions"].items()
+    assert condition == {"Fn::Not": [{"Fn::Equals": [{"Ref": "AlertEmail"}, ""]}]}
+    (resource,) = template.find_resources(resource_type).values()
+    assert resource["Condition"] == name
+
+
+def test_budget_has_no_fixed_name(template: Template):
+    # CloudFormation replaces the budget when its subscribers change, and a
+    # fixed name makes that fail: the alert email could then never be changed.
+    (budget,) = template.find_resources("AWS::Budgets::Budget").values()
+    assert "BudgetName" not in budget["Properties"]["Budget"]
+
+
+# ----------------------------------------------------------------------
+# App-level settings
+# ----------------------------------------------------------------------
+def test_app_is_pinned_to_us_east_1():
+    # CloudFront's log delivery and metrics exist only there.
+    app_source = (Path(__file__).resolve().parents[2] / "app.py").read_text()
+    assert 'cdk.Environment(region="us-east-1")' in app_source
+
+
+def test_account_regional_bucket_names_are_opt_in():
+    app = cdk.App(
+        context=_CDK_JSON["context"]
+        | {"bucketNaming": "account-regional", "aws:cdk:bundling-stacks": []}
+    )
+    stack = PublicFileBrowserStack(app, "AccountRegionalStack")
+    buckets = Template.from_stack(stack).find_resources("AWS::S3::Bucket").values()
+    assert {bucket["Properties"]["BucketNamePrefix"] for bucket in buckets} == {
+        "public-file-browser-website",
+        "public-file-browser-files",
+        "public-file-browser-logging",
+    }
+    for bucket in buckets:
+        assert bucket["Properties"]["BucketNamespace"] == "account-regional"
+        assert "BucketName" not in bucket["Properties"]
+
+
+def test_unknown_bucket_naming_is_rejected():
+    app = cdk.App(context={"bucketNaming": "typo", "aws:cdk:bundling-stacks": []})
+    with pytest.raises(Exception, match="bucketNaming"):
+        PublicFileBrowserStack(app, "TypoStack")
+
+
+def test_cdk_nag_has_no_unexplained_findings():
+    # A finding here is either a real problem or needs a written reason next to
+    # the resource; see _suppress_nag in pfb_stack.py.
+    app = cdk.App(context=_CDK_JSON["context"] | {"aws:cdk:bundling-stacks": []})
+    stack = PublicFileBrowserStack(app, "NagStack")
+    cdk.Aspects.of(stack).add(AwsSolutionsChecks())
+    annotations = Annotations.from_stack(stack)
+    pattern = Match.string_like_regexp("AwsSolutions-.*")
+    findings = [
+        f"{finding.id}: {finding.entry.data}"
+        for finding in (
+            *annotations.find_error("*", pattern),
+            *annotations.find_warning("*", pattern),
+        )
+    ]
+    assert findings == []

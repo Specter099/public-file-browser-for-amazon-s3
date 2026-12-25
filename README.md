@@ -28,7 +28,7 @@ For this walkthrough, you need to have the following prerequisites:
 
 - An [AWS account](https://portal.aws.amazon.com/billing/signup)
 - [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/serverless-sam-cli-install.html) installed and set up with [credentials](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/serverless-getting-started-set-up-credentials.html)
-- Python 3.11 Installed and in your PATH variable
+- Python 3.13 Installed and in your PATH variable
 - Choose a region where the required services below are supported. Most AWS commercial regions are supported, but consult the [AWS Services by Region](https://aws.amazon.com/about-aws/global-infrastructure/regional-product-services/) page for details.
   - Amazon CloudFront (including [Standard Log support](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html#access-logs-choosing-s3-bucket))
   - Amazon S3
@@ -71,8 +71,10 @@ For this walkthrough, you need to have the following prerequisites:
       2. AWS Region - The supported AWS Region you chose in the Prerequisites section.
       3. `SiteName` - Publicly visible title for the site, shown on the top of the page and in the title bar.
       4. `FilesOpenTabMode` -  How do you want the browser to react when a user selects a file in the following interface values. `In New Tab` is recommended over `In Same Tab`.
-      5. `VisibleStorageClasses` - Comma delimited list of storage classes to show. Recommend keeping this default.
+      5. `VisibleStorageClasses` - Comma delimited list of storage classes to show. Recommend keeping this default. Files in other classes are hidden from the listing, not made private: anyone who knows the name can still download them.
       6. `CrossOriginRestriction` - Browser security setting, set to `*` for first deployment, then see Step 6.
+      7. `AlertEmail` - Where to send budget and error alerts. Leave empty for none. AWS sends a confirmation email that must be accepted.
+      8. `MonthlyBudgetUSD` - Monthly CloudFront and S3 spend, across the whole AWS account, that the budget alerts are measured against.
    4. Select the default inputs for the remaining items with the last prompt before deployment being:\
       `Deploy this changeset?`
 4. Wait for the deployment to complete. This process takes approximately five minutes with a final prompt stating:\
@@ -90,11 +92,27 @@ This concludes the deployment of the Public File Browser for Amazon S3 web appli
 
 If you'd rather deploy with the [AWS CDK](https://aws.amazon.com/cdk/) instead of SAM, an equivalent Python CDK app that creates the same infrastructure is available under [`cdk/`](./cdk/README.md). Deploy one or the other, not both, against the same account/region.
 
+The CDK app is the recommended path for new deployments. It is what this repository deploys automatically, and it uses a newer form of CloudFront logging. It always deploys to `us-east-1`, so choose SAM if the files must be stored in another region.
+
 ### Usage
 
 To add files to the public interface simply move files into the S3 Bucket indicated in the `PublicFilesBucket` output from the above SAM Deploy command. The bucket name should start with `public-file-browser-files-` followed by a random string.
 
 Note that this solution has [Amazon S3 Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html) enabled for all data, which could result in deleted data being retained and incurring costs. See the Security section below for details.
+
+### Removing a file quickly
+
+Deleting a file from the bucket removes it from the listing at once, but CloudFront may serve its cached copy for up to five minutes, or up to a day if the file was uploaded with its own `Cache-Control` header. Browsers that already opened it may keep their own copy. To drop CloudFront's copy straight away:
+
+```bash
+aws cloudfront create-invalidation --distribution-id <DISTRIBUTION_ID> --paths "/path/to/file.pdf"
+```
+
+The deleted file stays in the bucket as a previous version for 90 days. It is not publicly reachable, but delete that version too if the content must be gone for good.
+
+### HTML and SVG files
+
+Uploaded files share the website's address, so scripts inside them are blocked: otherwise one uploaded page could take over the whole site for anyone who opens it. HTML and SVG files still open and keep their styling, but anything interactive in them does not run. PDFs, images, video and downloads are unaffected.
 
 ## Frequently Asked Questions
 
@@ -114,6 +132,8 @@ retrieval by end users. Reference below and consult the [S3](https://aws.amazon.
   - S3 LIST/GET request costs
     - Free Tier: 2,000 Page Views and 20,000 Downloads for First 12 Months
     - Note: There is NO CHARGE for S3 Data Transfer to CloudFront
+
+Anyone can download files and list folders without limit, and listings go straight to S3 rather than through CloudFront, so CloudFront protections do not cover them. Set `AlertEmail` to be told by email when spending approaches `MonthlyBudgetUSD`. AWS updates cost data a few times a day, so an alert can arrive hours after the traffic. It does not switch anything off.
 
 ### How are objects listed in the interface?
 
@@ -154,6 +174,8 @@ See [How can I configure CloudFront to serve my content using an alternate domai
 
 The public website files are located in the `public-file-browser-website-[...]` bucket. These files can be downloaded, modified, and re-uploaded containing customizations. Note that CloudFront caches these files, so you must create an invalidation to clear the cache when a file is updated. See [How do I remove a cached file from CloudFront](https://repost.aws/knowledge-center/cloudfront-clear-cache)?
 
+**A later deployment overwrites these customizations** if it includes a new version of the website or a changed parameter. The replaced files stay available as previous versions for 90 days. Make lasting changes in `./frontend/` instead.
+
 If you choose to update the frontend source in the `./frontend/` directory of the source code repository for future deployments, then you must regenerate `./sam/seed_s3_data/website.zip` by running `npm run bundle` from `./frontend/`. See the [Development](#development) section below.
 
 
@@ -163,14 +185,17 @@ As a best practice, the solution enables the following features:
 
 - [Amazon CloudWatch distribution access logs](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html)
   - Stored in an S3 bucket: `public-file-browser-logging-[...]`
+  - All logs are deleted after 90 days, because they contain visitors' IP addresses
 - [Amazon S3 bucket access logs (static website and uploaded images)](https://docs.aws.amazon.com/AmazonS3/latest/userguide/ServerLogs.html)
   - Stored in an S3 bucket: `public-file-browser-logging-[...]`
 - [Amazon S3 Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html)
   - This feature is enabled for all S3 buckets, such as the primary `public-file-browser-files-[...]` bucket used to store public files. This means all data written to the S3 bucket is retained as a “previous version”, even if overwritten or deleted. You incur charges for storing previous versions of objects.
-  - If you expect to replace or update files with the same name frequently, then you should configure the S3 bucket with a [Lifecycle Configuration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lifecycle-mgmt.html) to expire noncurrent object versions. See [How do I create Amazon S3 lifecycle configuration rules for noncurrent object versions?](https://repost.aws/knowledge-center/s3-lifecycle-rule-non-current-version)
+  - Previous versions are deleted after 90 days
 - [Default Encryption-at-Rest for all objects stored in Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/default-encryption-faq.html)
 - [Default TLS Version Options (TLSv1)](https://repost.aws/knowledge-center/cloudfront-security-protocols-ciphers)
-  - To simplify deployment, this solution uses the default CloudFront domain and certificate that limits the available TLS version options to TLSv1. To use another [supported TLS version](https://repost.aws/knowledge-center/cloudfront-security-protocols-ciphers) follow the instructions above to use a custom domain, [new certificate](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cnames-and-https-requirements.html), and configure the [Security Policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/secure-connections-supported-viewer-protocols-ciphers.html) on the CloudFront distribution.
+  - To simplify deployment, this solution uses the default CloudFront domain and certificate that limits the available TLS version options to TLSv1. To use another [supported TLS version](https://repost.aws/knowledge-center/cloudfront-security-protocols-ciphers) follow the instructions above to use a custom domain, [new certificate](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cnames-and-https-requirements.html), and configure the [Security Policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/secure-connections-supported-viewer-protocols-ciphers.html) on the CloudFront distribution. Use `TLSv1.2_2025` unless you must support older clients.
+- Content Security Policy
+  - The web interface may only load its own code and contact Cognito and the files bucket. Scripts in uploaded files are blocked.
 
 
 See [CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications) for more information.
@@ -225,6 +250,10 @@ That runs the production build, verifies the generated Subresource Integrity
 digests match the emitted assets, and rewrites
 `./sam/seed_s3_data/website.zip`. The seeding Lambda reads the zip rather than the
 source tree, so skipping this step silently deploys stale assets.
+
+The command also records the zip's digest in `./sam/template.yaml`. The changed
+digest is what makes the next deployment publish the new site to an existing
+stack and clear CloudFront's copy of it, so commit both files.
 
 Deploy-time settings (site name, bucket name, Cognito identity pool ID, display
 options) are substituted into `config.json` inside that bundle, which the app

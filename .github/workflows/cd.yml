@@ -19,8 +19,11 @@ on:
 jobs:
   deploy:
     name: Deploy
-    uses: Specter099/.github/.github/workflows/static-site-deploy.yml@main
-    secrets: inherit
+    uses: Specter099/.github/.github/workflows/static-site-deploy.yml@369e35390a8cfb0aebfe2e8afe52ff62759c743a
+    # Only the one secret the deploy needs. If the `production` environment has
+    # its own AWS_ROLE_ARN secret, GitHub uses that one instead.
+    secrets:
+      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
     permissions:
       id-token: write
       contents: read
@@ -29,9 +32,41 @@ jobs:
       infra-dir: cdk
       environment: production
       enable-ci-logs: false
-      # Deliberately no smoke-test-url. The distribution domain is a stack
-      # output that is not known until the first deploy, and CloudFront
-      # propagation after a deploy regularly exceeds the shared workflow's
-      # 15s curl timeout. Set this once the domain is stable, and see
-      # `sam/verify.sh` for the fuller post-deploy check (security headers,
-      # HSTS, SRI digests, config.json substitution).
+      # No smoke-test-url: the domain is a stack output, and the verify job
+      # below checks far more than an HTTP status.
+
+  # Checks the live site after every deploy: headers, redirect, integrity
+  # digests and the substituted config. A failure here means the deploy itself
+  # finished but the site is not serving what it should.
+  verify:
+    name: Verify live site
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download stack outputs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: stack-outputs-production
+          path: stack-outputs
+
+      # CloudFormation reports success before every edge location has the new
+      # settings, so retry for a few minutes before calling it a failure.
+      - name: Verify the deployed site
+        run: |
+          url=$(jq -er '.[] | .FileBrowserURL // empty' stack-outputs/outputs.json)
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            echo "Attempt $attempt of 10: $url"
+            if ./sam/verify.sh "$url"; then
+              exit 0
+            fi
+            sleep 45
+          done
+          echo "::error::$url did not pass sam/verify.sh"
+          exit 1

@@ -76,6 +76,9 @@ ci.yml job: python   (Specter099/.github python-ci.yml)
 
 ci.yml job: bundle   (this repo — "Repo Invariants")
   ci parity               scripts/check_ci_parity.py
+  cfn-lint                cfn-lint sam/template.yaml
+  pip-audit (lambda)      pip-audit -r sam/seed_s3_data/requirements.txt
+  npm audit               npm audit --omit=dev --prefix frontend
   bundle freshness        scripts/check-bundle-freshness.sh
 
 local only (advisory — no CI job runs these)
@@ -276,6 +279,30 @@ fi
 hdr "bundle — repo invariants"
 
 run "ci parity" required python3 scripts/check_ci_parity.py --quiet
+
+if have cfn-lint; then
+  run "cfn-lint" required cfn-lint sam/template.yaml
+else
+  missing "cfn-lint" "pip install -r requirements-dev.txt"
+fi
+
+# The pins carry `python_version == "3.13"` markers, so on any other version
+# pip-audit would skip every one of them and report a clean result.
+if [ "$FAST" = 1 ]; then
+  skip "pip-audit (lambda)" "--fast"
+elif ! have pip-audit; then
+  missing "pip-audit (lambda)" "pip install -r requirements-dev.txt"
+elif ! python3 -c 'import sys; sys.exit(sys.version_info[:2] != (3, 13))'; then
+  missing "pip-audit (lambda)" "needs a Python 3.13 environment, the Lambda's runtime"
+else
+  run "pip-audit (lambda)" required pip-audit -r sam/seed_s3_data/requirements.txt
+fi
+
+if [ "$FAST" = 1 ]; then
+  skip "npm audit" "--fast"
+else
+  run "npm audit" required npm audit --omit=dev --prefix "$FRONTEND_DIR"
+fi
 
 if [ "$FAST" = 1 ]; then
   skip "bundle freshness" "--fast"
