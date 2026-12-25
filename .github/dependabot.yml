@@ -1,0 +1,46 @@
+# Grouped and weekly, so routine bumps arrive as a few pull requests rather than
+# dozens. Security updates are raised separately, as soon as an advisory lands.
+#
+# A frontend bump changes the built site, so its pull request fails the "Repo
+# Invariants" check until someone runs `npm run bundle` on that branch and
+# commits the new sam/seed_s3_data/website.zip. That is intended: the zip is
+# what gets deployed.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        update-types: [minor, patch]
+    ignore:
+      # typescript-eslint does not support TypeScript 7 yet; see CLAUDE.md.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: pip
+    directories:
+      - /
+      - /cdk
+      - /sam/seed_s3_data
+      - /sam/tests
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

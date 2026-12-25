@@ -12,10 +12,8 @@ What this can and cannot catch
 ------------------------------
 It catches a job being added to or removed from ci.yml without the local gate
 following. It cannot catch a *step* changing inside one of the shared reusable
-workflows in Specter099/.github, which this repo references at @main and which
-can therefore change without any commit here. That residual gap is documented
-in CLAUDE.md; treat the shared workflows' step lists as something to re-check
-when they change upstream.
+workflows in Specter099/.github. Those are pinned to a commit, so the moment to
+re-check their step lists is when that pin is bumped; see CLAUDE.md.
 """
 
 from __future__ import annotations
