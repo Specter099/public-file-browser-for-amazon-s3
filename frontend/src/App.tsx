@@ -4,11 +4,22 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { S3Client } from "@aws-sdk/client-s3";
 
 import { Breadcrumbs } from "./components/Breadcrumbs.tsx";
+import { FilterBox } from "./components/FilterBox.tsx";
+import { FolderMark } from "./components/FolderMark.tsx";
+import { FolderShelf } from "./components/FolderShelf.tsx";
 import { ListingGrid } from "./components/ListingGrid.tsx";
 import { ListingTable } from "./components/ListingTable.tsx";
-import { Toolbar, type ViewMode } from "./components/Toolbar.tsx";
+import { ThemeToggle } from "./components/ThemeToggle.tsx";
+import { ViewToggle, type ViewMode } from "./components/ViewToggle.tsx";
 import type { SiteConfig } from "./lib/config.ts";
-import { listPrefix, parentPrefix, type Entry, type Listing } from "./lib/s3.ts";
+import { formatSize } from "./lib/format.ts";
+import {
+  listPrefix,
+  type Entry,
+  type FileEntry,
+  type FolderEntry,
+  type Listing,
+} from "./lib/s3.ts";
 import { DEFAULT_SORT, filterEntries, sortEntries, type SortColumn, type SortState } from "./lib/sort.ts";
 import { useBrowserLocation } from "./lib/useBrowserLocation.ts";
 import { useTheme } from "./lib/useTheme.ts";
@@ -20,6 +31,15 @@ export interface AppProps {
 
 /** Stable empty-listing reference; see the useMemo note below. */
 const NO_ENTRIES: readonly Entry[] = [];
+
+/** Past this many, large folder shapes would push the files off the screen. */
+const MAX_SHELF_FOLDERS = 12;
+
+const isFolder = (entry: Entry): entry is FolderEntry => entry.kind === "folder";
+const isFile = (entry: Entry): entry is FileEntry => entry.kind === "file";
+
+const count = (total: number, noun: string) =>
+  `${total.toLocaleString()} ${noun}${total === 1 ? "" : "s"}`;
 
 export function App({ config, client }: AppProps) {
   const { location, navigate } = useBrowserLocation();
@@ -104,101 +124,154 @@ export function App({ config, client }: AppProps) {
     [allEntries, query, sort, isPaginated],
   );
 
-  // Only offer ".." below the bucket root.
-  const parent = prefix ? parentPrefix(prefix) : null;
+  // Folders get the shelf only when the whole listing is on one page. A
+  // paginated listing keeps them as rows, interleaved in S3's own order; pulling
+  // them out page by page is the odd-looking grouping sortEntries() avoids. The
+  // choice ignores the filter so the layout does not flip while typing.
+  const folderCount = allEntries.filter(isFolder).length;
+  const usesShelf = !isPaginated && folderCount <= MAX_SHELF_FOLDERS;
+
+  const isReady = !isLoading && error === null;
+  const shelfFolders = isReady && usesShelf ? visibleEntries.filter(isFolder) : [];
+  const listed = usesShelf ? visibleEntries.filter(isFile) : visibleEntries;
+  const listedTotal = usesShelf ? allEntries.length - folderCount : allEntries.length;
+  const isFiltering = query.trim() !== "";
 
   return (
-    <div className="min-h-dvh bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-6 sm:px-6 lg:px-8">
-        <header className="flex flex-col gap-1">
-          <p className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
-            {config.siteName}
-          </p>
-          <h1 className="sr-only">{config.siteName}</h1>
-          <Breadcrumbs prefix={prefix} onNavigate={goTo} />
-        </header>
-
-        <Toolbar
-          query={query}
-          onQueryChange={setQuery}
-          view={view}
-          onViewChange={setView}
-          preference={preference}
-          onPreferenceChange={setPreference}
-          resultCount={visibleEntries.length}
-          totalCount={allEntries.length}
-        />
-
-        <main>
-          {error !== null ? (
-            <div
-              role="alert"
-              className="rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/50 dark:text-red-200"
+    <div className="min-h-dvh bg-page font-sans text-ink">
+      <header className="bg-band-bg text-white">
+        <div
+          className={`mx-auto flex max-w-292 flex-col gap-9 px-4 pt-5 sm:px-6 ${shelfFolders.length > 0 ? "pb-25" : "pb-9"}`}
+        >
+          <div className="flex items-center justify-between gap-4">
+            <a
+              href="/"
+              onClick={(event) => {
+                event.preventDefault();
+                goTo("");
+              }}
+              className="flex min-h-11 min-w-0 items-center gap-3 font-semibold"
             >
-              <p className="font-medium">Could not load this folder.</p>
-              <p className="mt-1 text-red-700 dark:text-red-300">{error}</p>
+              <FolderMark className="w-6.5" />
+              <span className="min-w-0 wrap-anywhere">{config.siteName}</span>
+            </a>
+            <ThemeToggle preference={preference} onPreferenceChange={setPreference} />
+          </div>
+          <div className="flex flex-col gap-6 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
+            <Breadcrumbs prefix={prefix} onNavigate={goTo} />
+            <FilterBox query={query} onQueryChange={setQuery} />
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-292 px-4 pb-8 sm:px-6">
+        {shelfFolders.length > 0 && <FolderShelf folders={shelfFolders} onNavigate={goTo} />}
+
+        {error !== null ? (
+          <div
+            role="alert"
+            className="mt-8 rounded-[14px] border border-red-300 bg-red-50 p-5 text-red-800 dark:border-red-900 dark:bg-red-950/50 dark:text-red-200"
+          >
+            <p className="font-medium">Could not load this folder.</p>
+            <p className="mt-1 text-[0.9375rem] wrap-anywhere">{error}</p>
+          </div>
+        ) : isLoading ? (
+          <p role="status" className="py-16 text-center text-soft">
+            Loading…
+          </p>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-4 pt-8 pb-4">
+              <h2 aria-live="polite" className="text-[1.0625rem] font-semibold">
+                {summarize({ listed, listedTotal, folderCount, usesShelf, isPaginated, isFiltering })}
+              </h2>
+              <ViewToggle view={view} onViewChange={setView} />
             </div>
-          ) : isLoading ? (
-            <p role="status" className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-              Loading…
-            </p>
-          ) : visibleEntries.length === 0 && parent === null ? (
-            <p className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-              {query.trim() ? "Nothing matches your filter." : "This bucket is empty."}
-            </p>
-          ) : view === "table" ? (
-            <ListingTable
-              entries={visibleEntries}
-              sort={sort}
-              onSortChange={onSortChange}
-              onNavigate={goTo}
-              parent={parent}
-              filesOpenInNewTab={config.filesOpenInNewTab}
-            />
-          ) : (
-            <ListingGrid
-              entries={visibleEntries}
-              onNavigate={goTo}
-              parent={parent}
-              filesOpenInNewTab={config.filesOpenInNewTab}
-            />
-          )}
 
-          {!isLoading && error === null && visibleEntries.length === 0 && parent !== null && (
-            <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
-              {query.trim() ? "Nothing matches your filter." : "This folder is empty."}
-            </p>
-          )}
-        </main>
+            {listed.length === 0 ? (
+              (isFiltering || shelfFolders.length === 0) && (
+                <p className="rounded-[14px] bg-sheet px-6 py-12 text-center text-soft">
+                  {!isFiltering
+                    ? `This ${prefix ? "folder" : "bucket"} is empty.`
+                    : shelfFolders.length > 0
+                      ? "No files match your filter."
+                      : "Nothing matches your filter."}
+                </p>
+              )
+            ) : view === "table" ? (
+              <ListingTable
+                entries={listed}
+                sort={sort}
+                onSortChange={onSortChange}
+                onNavigate={goTo}
+                filesOpenInNewTab={config.filesOpenInNewTab}
+              />
+            ) : (
+              <ListingGrid
+                entries={listed}
+                onNavigate={goTo}
+                filesOpenInNewTab={config.filesOpenInNewTab}
+              />
+            )}
+          </>
+        )}
 
-        {listing?.nextStartAfter != null && !query.trim() && (
-          <nav className="flex justify-center">
+        {isReady && listing?.nextStartAfter != null && !isFiltering && (
+          <nav aria-label="Pagination" className="flex justify-center pt-6">
             <button
               type="button"
               onClick={() => goTo(prefix, listing.nextStartAfter ?? "")}
               className={
-                "rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium " +
-                "text-slate-700 transition-colors hover:border-brand hover:text-brand " +
-                "dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-brand"
+                "min-h-11 cursor-pointer rounded-[10px] border border-line bg-sheet px-5 " +
+                "text-[0.9375rem] font-medium transition-colors hover:border-soft"
               }
             >
-              Next page →
+              Next page
             </button>
           </nav>
         )}
 
-        <footer className="pt-2 text-xs text-slate-400 dark:text-slate-600">
+        <footer className="pt-7 text-sm text-soft">
           Powered by{" "}
           <a
             href="https://github.com/aws-samples/public-file-browser-for-amazon-s3"
             target="_blank"
             rel="noopener noreferrer"
-            className="underline hover:text-slate-600 dark:hover:text-slate-400"
+            className="underline underline-offset-3 hover:text-ink"
           >
             Public File Browser for Amazon S3
           </a>
         </footer>
-      </div>
+      </main>
     </div>
   );
+}
+
+interface SummaryInput {
+  listed: readonly Entry[];
+  listedTotal: number;
+  folderCount: number;
+  usesShelf: boolean;
+  isPaginated: boolean;
+  isFiltering: boolean;
+}
+
+/** Heading above the listing. On a paginated listing the total covers this page only. */
+function summarize({
+  listed,
+  listedTotal,
+  folderCount,
+  usesShelf,
+  isPaginated,
+  isFiltering,
+}: SummaryInput): string {
+  const noun = usesShelf ? "file" : "item";
+  if (isFiltering) return `${listed.length.toLocaleString()} of ${count(listedTotal, noun)} shown`;
+  if (listed.length === 0 && folderCount > 0) return count(folderCount, "folder");
+
+  const files = listed.filter(isFile);
+  const bytes = files.reduce((sum, file) => sum + file.size, 0);
+  const where = isPaginated ? " on this page" : "";
+  const size = files.length > 0 ? `, ${formatSize(bytes)}` : "";
+  return `${count(listed.length, noun)}${where}${size}`;
 }

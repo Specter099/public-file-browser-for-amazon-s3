@@ -366,7 +366,7 @@ Resources:
           # guest credentials and S3 for listings of the files bucket.
           ContentSecurityPolicy:
             ContentSecurityPolicy: !Sub
-              - "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://cognito-identity.${AWS::Region}.${AWS::URLSuffix} https://public-file-browser-files-${Unique}.s3.${AWS::Region}.${AWS::URLSuffix}; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+              - "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://cognito-identity.${AWS::Region}.${AWS::URLSuffix} https://public-file-browser-files-${Unique}.s3.${AWS::Region}.${AWS::URLSuffix}; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
               - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
             Override: true
           StrictTransportSecurity:
@@ -592,7 +592,7 @@ Resources:
       # SHA-256 of seed_s3_data/website.zip, written by `npm run bundle`.
       # CloudFormation calls the function again only when a property changes, so
       # this is what makes a rebuilt bundle deploy.
-      SiteBundleHash: '7790f8f63edd63eed2a650c6f25a722f70bdf6baa3d5daa02b2d4c0d70f97e77'
+      SiteBundleHash: '640ca74343cca64f581e2eb432e17d70373b09109c43b525fbc8837e79046e83'
   CognitoIdentityPool:
     Type: AWS::Cognito::IdentityPool
     Metadata:

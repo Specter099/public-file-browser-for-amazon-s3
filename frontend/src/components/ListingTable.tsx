@@ -1,32 +1,45 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: MIT-0
-import { formatExactBytes, formatRelative, formatSize, formatTimestamp } from "../lib/format.ts";
+import {
+  formatDate,
+  formatExactBytes,
+  formatFileDetail,
+  formatRelative,
+  formatSize,
+  formatTimestamp,
+} from "../lib/format.ts";
 import { objectUrl, type Entry } from "../lib/s3.ts";
 import type { SortColumn, SortState } from "../lib/sort.ts";
 import { locationToSearch } from "../lib/useBrowserLocation.ts";
-import { FileIcon } from "./FileIcon.tsx";
+import { FileTag } from "./FileTag.tsx";
+import { FolderMark } from "./FolderMark.tsx";
 
 export interface ListingTableProps {
   entries: readonly Entry[];
   sort: SortState;
   onSortChange: (column: SortColumn) => void;
   onNavigate: (prefix: string) => void;
-  parent: string | null;
   filesOpenInNewTab: boolean;
 }
 
-const COLUMNS: ReadonlyArray<{
-  column: SortColumn;
-  label: string;
-  /** Hidden on small screens to keep the table readable on phones. */
-  responsiveClass: string;
-  alignClass: string;
-}> = [
-  { column: "name", label: "Name", responsiveClass: "", alignClass: "text-left" },
-  { column: "size", label: "Size", responsiveClass: "", alignClass: "text-right" },
-  { column: "modified", label: "Last modified", responsiveClass: "hidden sm:table-cell", alignClass: "text-right" },
-  { column: "storageClass", label: "Storage class", responsiveClass: "hidden lg:table-cell", alignClass: "text-left" },
+/* On phones only the name column shows; size and date move under the name. */
+const COLUMN_CLASS: Record<SortColumn, string> = {
+  name: "text-left",
+  size: "hidden w-[13%] text-right sm:table-cell",
+  modified: "hidden w-[24%] text-right sm:table-cell lg:w-[19%]",
+  storageClass: "hidden w-[19%] text-left lg:table-cell",
+};
+
+const COLUMNS: ReadonlyArray<{ column: SortColumn; label: string }> = [
+  { column: "name", label: "Name" },
+  { column: "size", label: "Size" },
+  { column: "modified", label: "Last modified" },
+  { column: "storageClass", label: "Storage class" },
 ];
+
+const cellClass = "border-b border-line px-5 py-2.5 group-last:border-0 group-hover:bg-hover";
+
+const nameLinkClass = "flex min-h-11 items-center gap-4 rounded font-medium hover:underline";
 
 function SortIndicator({ active, direction }: { active: boolean; direction: "asc" | "desc" }) {
   return (
@@ -38,9 +51,9 @@ function SortIndicator({ active, direction }: { active: boolean; direction: "asc
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
-      className={`size-3.5 transition-opacity ${active ? "opacity-100" : "opacity-0 group-hover:opacity-40"}`}
+      className={`size-3.5 transition-opacity ${active ? "opacity-100" : "opacity-0 group-hover/sort:opacity-50"}`}
     >
-      <path d={direction === "asc" && active ? "m6 15 6-6 6 6" : "m6 9 6 6 6-6"} />
+      <path d={direction === "desc" && active ? "M12 5v14m-6-6 6 6 6-6" : "M12 19V5m-6 6 6-6 6 6"} />
     </svg>
   );
 }
@@ -50,122 +63,98 @@ export function ListingTable({
   sort,
   onSortChange,
   onNavigate,
-  parent,
   filesOpenInNewTab,
 }: ListingTableProps) {
-  const linkClass =
-    "flex items-center gap-2.5 rounded font-medium text-slate-800 hover:text-brand " +
-    "hover:underline dark:text-slate-200 dark:hover:text-brand";
-
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-      <table className="w-full border-collapse text-sm">
-        <thead>
-          <tr className="border-b border-slate-200 dark:border-slate-800">
-            {COLUMNS.map(({ column, label, responsiveClass, alignClass }) => {
-              const active = sort.column === column;
-              return (
-                <th
-                  key={column}
-                  scope="col"
-                  aria-sort={active ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}
-                  className={`${responsiveClass} ${alignClass} px-3 py-2 font-medium`}
+    <table className="w-full table-fixed border-separate border-spacing-0 overflow-clip rounded-[14px] border border-line bg-sheet text-[0.9375rem]">
+      <thead>
+        <tr>
+          {COLUMNS.map(({ column, label }) => {
+            const active = sort.column === column;
+            return (
+              <th
+                key={column}
+                scope="col"
+                aria-sort={active ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}
+                className={`${COLUMN_CLASS[column]} border-b border-line px-5`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSortChange(column)}
+                  className={
+                    "group/sort inline-flex min-h-12 cursor-pointer items-center gap-1 text-sm " +
+                    "font-medium text-soft transition-colors hover:text-ink" +
+                    (column === "size" || column === "modified" ? " flex-row-reverse" : "")
+                  }
                 >
-                  <button
-                    type="button"
-                    onClick={() => onSortChange(column)}
-                    className={
-                      "group inline-flex items-center gap-1 text-xs tracking-wide text-slate-500 " +
-                      "uppercase transition-colors hover:text-slate-900 dark:text-slate-400 " +
-                      "dark:hover:text-slate-100" +
-                      (alignClass === "text-right" ? " flex-row-reverse" : "")
-                    }
-                  >
-                    {label}
-                    <SortIndicator active={active} direction={sort.direction} />
-                  </button>
-                </th>
-              );
-            })}
-          </tr>
-        </thead>
-        <tbody>
-          {parent !== null && (
-            <tr className="border-b border-slate-100 last:border-0 hover:bg-slate-50 dark:border-slate-800/60 dark:hover:bg-slate-800/40">
-              <td className="px-3 py-2" colSpan={COLUMNS.length}>
+                  {label}
+                  <SortIndicator active={active} direction={sort.direction} />
+                </button>
+              </th>
+            );
+          })}
+        </tr>
+      </thead>
+      <tbody>
+        {entries.map((entry) => (
+          <tr key={entry.key} className="group">
+            <td className={`${cellClass} ${COLUMN_CLASS.name}`}>
+              {entry.kind === "folder" ? (
                 <a
-                  href={`/${locationToSearch({ prefix: parent, startAfter: "" })}`}
+                  href={`/${locationToSearch({ prefix: entry.key, startAfter: "" })}`}
                   onClick={(event) => {
                     event.preventDefault();
-                    onNavigate(parent);
+                    onNavigate(entry.key);
                   }}
-                  className={linkClass}
+                  className={nameLinkClass}
                 >
-                  <FileIcon variant="folderUp" />
-                  <span className="text-slate-500 dark:text-slate-400">..</span>
+                  <span className="flex w-11.5 shrink-0 justify-center">
+                    <FolderMark className="w-9" />
+                  </span>
+                  <span title={entry.name} className="min-w-0 truncate">
+                    {entry.name}
+                  </span>
                 </a>
-              </td>
-            </tr>
-          )}
-
-          {entries.map((entry) => (
-            <tr
-              key={entry.key}
-              className="border-b border-slate-100 last:border-0 hover:bg-slate-50 dark:border-slate-800/60 dark:hover:bg-slate-800/40"
-            >
-              <td className="max-w-0 px-3 py-2">
-                {entry.kind === "folder" ? (
-                  <a
-                    href={`/${locationToSearch({ prefix: entry.key, startAfter: "" })}`}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      onNavigate(entry.key);
-                    }}
-                    className={linkClass}
-                  >
-                    <FileIcon variant="folder" />
-                    <span className="truncate">{entry.name}</span>
-                  </a>
-                ) : (
-                  <a
-                    href={objectUrl(entry.key)}
-                    {...(filesOpenInNewTab
-                      ? { target: "_blank", rel: "noopener noreferrer" }
-                      : {})}
-                    className={linkClass}
-                  >
-                    <FileIcon itemKey={entry.key} />
-                    <span className="truncate">{entry.name}</span>
-                  </a>
-                )}
-              </td>
-              <td className="px-3 py-2 text-right whitespace-nowrap text-slate-600 dark:text-slate-400">
-                {entry.kind === "file" ? (
-                  <span title={formatExactBytes(entry.size)}>{formatSize(entry.size)}</span>
-                ) : (
-                  <span className="text-slate-400 dark:text-slate-600">—</span>
-                )}
-              </td>
-              <td className="hidden px-3 py-2 text-right whitespace-nowrap text-slate-600 sm:table-cell dark:text-slate-400">
-                {entry.kind === "file" ? (
-                  <span title={formatRelative(entry.lastModified)}>
-                    {formatTimestamp(entry.lastModified)}
+              ) : (
+                <a
+                  href={objectUrl(entry.key)}
+                  {...(filesOpenInNewTab
+                    ? { target: "_blank", rel: "noopener noreferrer" }
+                    : {})}
+                  className={nameLinkClass}
+                >
+                  <FileTag itemKey={entry.key} size="row" />
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span title={entry.name} className="truncate">
+                      {entry.name}
+                    </span>
+                    <span className="text-[0.8125rem] font-normal text-soft sm:hidden">
+                      {formatFileDetail(entry)}
+                    </span>
                   </span>
-                ) : (
-                  <span className="text-slate-400 dark:text-slate-600">—</span>
-                )}
-              </td>
-              <td className="hidden px-3 py-2 whitespace-nowrap lg:table-cell">
-                {entry.kind === "file" && (
-                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-400">
-                    {entry.storageClass}
-                  </span>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+                </a>
+              )}
+            </td>
+            <td className={`${cellClass} ${COLUMN_CLASS.size} whitespace-nowrap tabular-nums`}>
+              {entry.kind === "file" && (
+                <span title={formatExactBytes(entry.size)}>{formatSize(entry.size)}</span>
+              )}
+            </td>
+            <td className={`${cellClass} ${COLUMN_CLASS.modified} whitespace-nowrap text-soft tabular-nums`}>
+              {entry.kind === "file" && (
+                <span
+                  title={`${formatTimestamp(entry.lastModified)} (${formatRelative(entry.lastModified)})`}
+                >
+                  {formatDate(entry.lastModified)}
+                </span>
+              )}
+            </td>
+            <td className={`${cellClass} ${COLUMN_CLASS.storageClass} truncate text-soft`}>
+              {entry.kind === "file" && entry.storageClass}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }

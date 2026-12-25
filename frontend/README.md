@@ -98,7 +98,7 @@ frontend/
 └── src/
     ├── main.tsx               # loads config, then mounts the app
     ├── App.tsx                # page composition and data fetching
-    ├── components/            # Breadcrumbs, Toolbar, ListingTable, ListingGrid, FileIcon
+    ├── components/            # Breadcrumbs, FilterBox, FolderShelf, ListingTable, ListingGrid, FileTag, ...
     └── lib/                   # config, s3, sort, format, fileKind, hooks
 ```
 
@@ -134,6 +134,8 @@ frontend/
   `<img>` does not execute; the real same-origin script vector is clicking an
   `.svg`/`.html` object, which is inherent to serving files from the same
   distribution and is mitigated by `Content-Disposition` (deferred).
+- **Fonts are bundled** from `@fontsource-variable/*`, because the site's
+  Content-Security-Policy allows `font-src 'self'` and no font CDN.
 - **Folders sort above files only on a complete listing page.** Once S3 truncates
   the response, ordering is strictly lexicographic. This is intentional and
   matches the pre-rebuild behavior; see the comment in `src/lib/sort.ts` and the

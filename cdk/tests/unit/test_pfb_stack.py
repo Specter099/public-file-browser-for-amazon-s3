@@ -450,6 +450,8 @@ def test_site_content_security_policy(template: Template):
     policy = json.dumps(csp["ContentSecurityPolicy"])
     assert "default-src 'none'; script-src 'self';" in policy
     assert "unsafe-inline" not in policy
+    # The bundled web fonts; without this the browser silently drops them.
+    assert "font-src 'self';" in policy
     assert "https://cognito-identity." in policy
     # Listings come straight from S3, so its address has to be allowed.
     files_bucket_id = next(

@@ -23,8 +23,61 @@
   }
 }
 
+/*
+ * Palette. `band` is the dark header, which stays dark in both themes, so text
+ * drawn on it uses band-soft/white rather than ink/soft.
+ */
+@layer base {
+  :root {
+    --page: #eef1f5;
+    --sheet: #ffffff;
+    --line: #e1e6ed;
+    --ink: #17212f;
+    --soft: #566275;
+    --hover: #f5f7fa;
+    --band-bg: #17212f;
+    --tag-bg: 0.92 0.05;
+    --tag-ink: 0.4 0.12;
+
+    @variant dark {
+      --page: #0f151e;
+      --sheet: #18202c;
+      --line: #28323f;
+      --ink: #edf1f6;
+      --soft: #a0acbc;
+      --hover: #1f2937;
+      --band-bg: #1c2736;
+      --tag-bg: 0.34 0.07;
+      --tag-ink: 0.88 0.09;
+    }
+  }
+}
+
+@theme inline {
+  --color-page: var(--page);
+  --color-sheet: var(--sheet);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-hover: var(--hover);
+  --color-band-bg: var(--band-bg);
+}
+
 @theme {
   --color-brand: #ff9900;
+  --color-brand-deep: #df8100;
+  --color-band: #17212f;
+  --color-band-soft: #c9d2df;
+  --color-band-line: #56637a;
+
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque Variable", "Inter Variable", ui-sans-serif, sans-serif;
+}
+
+/* Hue is set per file kind in FileTag.tsx. */
+@utility file-tag {
+  background: oklch(var(--tag-bg) var(--file-hue));
+  color: oklch(var(--tag-ink) var(--file-hue));
 }
 
 @layer base {
@@ -34,7 +87,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-brand);
+    outline: 3px solid var(--color-brand);
     outline-offset: 2px;
   }
 }

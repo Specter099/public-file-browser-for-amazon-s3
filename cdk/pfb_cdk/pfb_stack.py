@@ -494,6 +494,7 @@ class PublicFileBrowserStack(Stack):
                     "script-src 'self'",
                     "style-src 'self'",
                     "img-src 'self' data:",
+                    "font-src 'self'",
                     f"connect-src 'self' {cognito_origin} {s3_origin}",
                     "manifest-src 'self'",
                     "base-uri 'none'",
