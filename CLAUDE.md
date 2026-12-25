@@ -180,7 +180,9 @@ Two things to know before changing any of this:
   still call the org's `setup-cdk` action at `@main` internally.
 
 Dependabot (`.github/dependabot.yml`) also bumps npm and pip packages weekly. A
-frontend bump needs `npm run bundle` on its branch before CI passes.
+frontend bump needs `npm run bundle` on its branch before CI passes. An
+`aws-cdk-lib` bump may need a newer CDK CLI: set `cdk-version` in both `ci.yml`
+and `cd.yml` (`scripts/check-cdk-synth.sh` fails when it is too old or they differ).
 
 ### Other checks used in review
 
