@@ -16,7 +16,7 @@
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc -b",
     "verify:sri": "node scripts/verify-sri.mjs ../build/website",
-    "bundle": "npm run build && npm run verify:sri && cd ../build && rm -f ../sam/seed_s3_data/website.zip && zip -FS -x '*.DS_Store' -r ../sam/seed_s3_data/website.zip website"
+    "bundle": "npm run build && npm run verify:sri && cd ../build && rm -f ../sam/seed_s3_data/website.zip && zip -FS -x '*.DS_Store' -r ../sam/seed_s3_data/website.zip website && python3 ../scripts/update-bundle-hash.py"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1095.0",
