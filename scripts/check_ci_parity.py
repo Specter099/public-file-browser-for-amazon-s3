@@ -29,7 +29,9 @@ CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 LOCAL_CI = REPO_ROOT / "scripts" / "local-ci.sh"
 
 # Jobs that intentionally have no local counterpart, with the reason.
-LOCAL_EXEMPT_JOBS: dict[str, str] = {}
+LOCAL_EXEMPT_JOBS: dict[str, str] = {
+    "gate": "only combines the results of the other jobs",
+}
 
 
 def ci_job_names(workflow_path: Path) -> set[str]:
@@ -109,7 +111,7 @@ def main() -> int:
 
     if not args.quiet:
         print(
-            f"check_ci_parity: OK - {len(ci_jobs)} CI job(s) mirrored locally: {', '.join(sorted(ci_jobs))}"
+            f"check_ci_parity: OK - {len(ci_jobs & local_jobs)} CI job(s) mirrored locally: {', '.join(sorted(ci_jobs & local_jobs))}"
         )
     return 0
 

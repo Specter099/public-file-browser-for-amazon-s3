@@ -8,8 +8,8 @@ name: CI
 on:
   pull_request:
     branches: [main]
-    # Deliberately no paths-ignore. These jobs are required status checks, and
-    # a required check that never starts leaves the pull request blocked
+    # Deliberately no paths-ignore. `gate` is a required status check, and a
+    # required check that never starts leaves the pull request blocked
     # forever, so documentation-only changes have to run them too.
     # This departs from org convention WF016, whose purpose is to save billed
     # minutes; this repository is public, so its minutes are free.
@@ -126,3 +126,28 @@ jobs:
       # cannot drift.
       - name: Verify committed website.zip matches frontend source
         run: ./scripts/check-bundle-freshness.sh
+
+  # The one required status check on main. The jobs above cannot be required
+  # directly: on Dependabot's pull requests the shared workflows run differently
+  # named jobs, and a required name that never reports blocks the merge.
+  gate:
+    name: CI Passed
+    needs: [review, python, bundle]
+    # Without this the job would be skipped when one above fails, and GitHub
+    # counts a skipped check as passed.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the other jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) exit 1 ;;
+            esac
+          done

@@ -154,8 +154,9 @@ consistency spec:
 - **CI is PR-only; CD is push-to-main only.** A workflow must never trigger on
   both — that double-runs every check at merge (invariant WF014). The merge gate
   is branch protection, so CD deliberately does not re-run lint/tests (WF013).
-- **`ci.yml` has no `paths-ignore`, deliberately.** Its jobs are required status
-  checks, and a required check that never starts blocks the pull request forever.
+- **`ci.yml` has no `paths-ignore`, deliberately.** The `gate` job ("CI Passed")
+  is the required status check on `main`, and a required check that never starts
+  blocks the pull request forever. Add new jobs to its `needs`.
 - **The `review` job uses its own AWS role** (secret `AWS_REVIEW_ROLE_ARN`,
   environment `review`), which can only read the stack's template. It runs code
   from the pull request, so it must never get the deploy role. The `production`

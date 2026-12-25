@@ -158,6 +158,7 @@ def configure_github(_args: argparse.Namespace) -> None:
     print("  - create the GitHub environment `review` and the repository secret")
     print("    AWS_REVIEW_ROLE_ARN")
     print("  - allow only protected branches to use the `production` environment")
+    print("  - turn on Dependabot alerts and security updates")
     confirm("Continue?")
 
     if not has_provider:
@@ -217,6 +218,8 @@ def configure_github(_args: argparse.Namespace) -> None:
         stdin=f"arn:aws:iam::{account}:role/{REVIEW_ROLE}",
     )
     restrict_production(name)
+    run("gh", "api", "-X", "PUT", f"repos/{name}/vulnerability-alerts")
+    run("gh", "api", "-X", "PUT", f"repos/{name}/automated-security-fixes")
     print("\nDone. Pull request checks now use the read-only role.")
     report_loose_roles(name)
 
