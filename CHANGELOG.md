@@ -6,6 +6,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Budget and server-error alerts by email, created when the new `AlertEmail`
+  parameter is set. `MonthlyBudgetUSD` sets the amount.
+- A Content-Security-Policy for the web interface, and one that stops scripts in
+  uploaded files from running. Uploaded files share the site's origin, so such a
+  script could previously take over the site for whoever opened the file.
+- CD checks the live site with `sam/verify.sh` after every deploy.
+- `scripts/aws-setup.py`: read-only AWS access for pull request checks, deploy
+  access for protected branches only, and settings for a deployed stack.
+- Dependabot, `cfn-lint`, `cdk-nag`, and audits of the Lambda's and the
+  frontend's production dependencies.
+- CDK: optional account-regional bucket names for new stacks.
 - GitHub Actions CI and CD (`.github/workflows/ci.yml`, `.github/workflows/cd.yml`)
   built on the org's shared reusable workflows in `Specter099/.github`. CI runs on
   pull requests only; CD runs on push to `main` and does not re-run the CI suite.
@@ -29,6 +40,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks `config.json` is present, valid, and fully substituted.
 
 ### Changed
+- **Stack updates now republish the website** when its bundle or a parameter has
+  changed, and clear CloudFront's copy. This overwrites files customized by hand
+  in the website bucket; previous versions are kept for 90 days.
+- **Logs are deleted after 90 days**, including those already stored.
+- Files without a `Cache-Control` header stay in CloudFront's cache for 5 minutes
+  instead of a day, so removed files disappear quickly.
+- Intelligent-Tiering and Glacier Instant Retrieval files are listed by default.
+- HTTP/3 and IPv6 are on. HSTS no longer asks for `preload`.
+- CDK always deploys to us-east-1, where CloudFront's logging and metrics live.
+- The seeding Lambda writes logs, to a group that is deleted with the stack.
+- Lambda, test and frontend dependencies updated; moto 5.
+- CI runs on documentation-only pull requests too, so that its checks can be
+  required. Shared workflows are pinned to a commit and get only named secrets.
 - CDK: CloudFront access logs now use **standard logging v2**
   (`AWS::Logs::DeliverySource`/`DeliveryDestination`/`Delivery`) instead of the
   distribution's legacy `Logging` block, and the logging bucket disables ACLs
@@ -53,6 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PYTHONPATH`; `python3 -m pytest sam/tests/` works from anywhere.
 - Pinned TypeScript to 5.x. `typescript-eslint` has no release supporting
   TypeScript 7, and without its parser ESLint cannot read `.tsx` at all.
+
+### Fixed
+- Deleting a stack no longer fails on old object versions in the website bucket.
+- SAM: the seeding Lambda's role no longer includes `AWSLambdaBasicExecutionRole`,
+  which SAM had been attaching despite the template's intent.
 
 ### Removed
 - The `website/` directory and its committed vendor libraries, superseded by
