@@ -10,7 +10,7 @@
 # releases, so an unpinned linter means local and CI enforce different rules.
 # Bump deliberately, with ruff.toml reviewed alongside. Matches the pin in
 # Specter099/.github so org-wide findings stay consistent.
-ruff==0.16.0
+ruff==0.17.8
 
 pytest>=8.0
 
