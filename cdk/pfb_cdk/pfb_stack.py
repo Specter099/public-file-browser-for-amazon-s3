@@ -20,6 +20,7 @@ import hashlib
 from pathlib import Path
 
 from aws_cdk import (
+    Acknowledgment,
     Aws,
     CfnOutput,
     CfnParameter,
@@ -29,6 +30,7 @@ from aws_cdk import (
     Fn,
     RemovalPolicy,
     Stack,
+    Validations,
 )
 from aws_cdk import aws_cloudfront as cloudfront
 from aws_cdk import aws_cloudfront_origins as origins
@@ -71,12 +73,17 @@ _FILES_CSP = "script-src 'none'; base-uri 'none'; form-action 'none'"
 def _suppress_nag(construct: Construct, *rules: tuple[str, str]) -> None:
     """Record why a cdk-nag rule does not apply, as (rule ID, reason) pairs.
 
-    Written as plain metadata so that only the tests depend on cdk-nag.
+    Uses aws-cdk-lib's own Validations API, which cdk-nag 3 reads, so that only
+    the tests depend on cdk-nag. The same reasons are also written as v2-style
+    cdk_nag metadata, for tools that read the synthesized template.
     """
     resource = (
         construct
         if isinstance(construct, CfnResource)
         else construct.node.default_child
+    )
+    Validations.of(resource).acknowledge(
+        *(Acknowledgment(id=rule, reason=reason) for rule, reason in rules)
     )
     resource.add_metadata(
         "cdk_nag",
@@ -353,6 +360,12 @@ class PublicFileBrowserStack(Stack):
                 ]
             },
         }
+        Validations.of(bucket.node.default_child).acknowledge(
+            Acknowledgment(
+                id="AwsSolutions-S1",
+                reason="Unnecessary to log access to the logging bucket.",
+            )
+        )
         return bucket
 
     def _create_website_bucket(

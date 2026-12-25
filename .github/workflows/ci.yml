@@ -37,6 +37,8 @@ jobs:
       frontend-dir: frontend
       infra-dir: cdk
       environment: review
+      # Keep equal to cd.yml. Overrides the CDK_CLI_VERSION repository variable.
+      cdk-version: '2.1152.0'
       # This repo has no CI_LOGS_BUCKET / CI_LOGS_LOG_GROUP configured, so log
       # shipping would only add tee/tar/S3 overhead to every run.
       enable-ci-logs: false
@@ -108,6 +110,14 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+
+      # The review job skips synth on Dependabot's pull requests, which are the
+      # ones that bump aws-cdk-lib past what the CDK CLI can read.
+      - name: Install CDK dependencies
+        run: pip install -r cdk/requirements.txt
+
+      - name: Synthesize with the CDK CLI that deploys
+        run: ./scripts/check-cdk-synth.sh
 
       - name: Install frontend dependencies
         run: npm ci --prefix frontend

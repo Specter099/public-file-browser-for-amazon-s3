@@ -31,6 +31,9 @@ jobs:
       frontend-dir: frontend
       infra-dir: cdk
       environment: production
+      # At least as new as aws-cdk-lib in cdk/requirements.txt needs. Keep equal
+      # to ci.yml; scripts/check-cdk-synth.sh tests the pair on every pull request.
+      cdk-version: '2.1152.0'
       enable-ci-logs: false
       # No smoke-test-url: the domain is a stack output, and the verify job
       # below checks far more than an HTTP status.
