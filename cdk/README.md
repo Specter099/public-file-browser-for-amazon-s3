@@ -15,7 +15,7 @@ code, not two.
 
 ## Prerequisites
 
-- Python 3.11+
+- Python 3.12+
 - Node.js (for the `aws-cdk` CLI)
 - AWS CLI credentials with permission to deploy the stack
 
@@ -48,6 +48,9 @@ cdk deploy
 # the same two-pass requirement as the SAM template (see root CLAUDE.md).
 cdk deploy --parameters CrossOriginRestriction=https://d111111abcdef8.cloudfront.net
 
+# Alerts by email: a monthly budget, and an alarm on server errors
+cdk deploy --parameters AlertEmail=<you@example.com> --parameters MonthlyBudgetUSD=10
+
 # Unit tests (aws_cdk.assertions against the synthesized template)
 python -m pytest tests/unit -v
 
@@ -62,9 +65,10 @@ cdk/
 ├── app.py                       # CDK app entrypoint
 ├── cdk.json                     # CDK CLI config + feature-flag context
 ├── requirements.txt             # aws-cdk-lib, constructs
-├── requirements-dev.txt         # pytest
+├── requirements-dev.txt         # pytest, cdk-nag
 ├── pfb_cdk/
 │   ├── pfb_stack.py             # the stack: buckets, CloudFront, Cognito, Lambda custom resource
+│   ├── monitoring.py            # budget and error alarm, created when AlertEmail is set
 │   └── lambda_bundling.py       # non-Docker asset bundling for the seed_s3_data Lambda
 └── tests/unit/test_pfb_stack.py # aws_cdk.assertions unit tests
 ```
@@ -83,12 +87,21 @@ cdk/
   fails loudly instead. `auto_delete_objects` is deliberately **not** used: it
   provisions a second Lambda with CloudWatch permissions, reintroducing the
   leftover log group this stack avoids.
-- **No CloudWatch log group is created.** `cdk.json` sets
-  `@aws-cdk/aws-lambda:useCdkManagedLogGroup` to `false`. Left at the
-  `cdk init` default of `true`, `lambda_.Function` synthesizes a
-  `Retain`-policy log group, which is exactly the uncleanable leftover the
-  no-`AWSLambdaBasicExecutionRole` design exists to prevent. A unit test
-  asserts the resource count stays at zero.
+- **The seeding Lambda's log group belongs to the stack** and is deleted with
+  it. The function may write to the group but not create one, which is why
+  `AWSLambdaBasicExecutionRole` is not attached: with it, the function's last
+  run during stack deletion would recreate the group. `cdk.json` keeps
+  `@aws-cdk/aws-lambda:useCdkManagedLogGroup` at `false`, because its default
+  adds a second, `Retain`-policy group.
+- **The app always deploys to us-east-1** (`app.py`). CloudFront's log delivery
+  and metrics exist only there.
+- **Bucket names.** New stacks can use S3's account-regional namespace, where no
+  other account can ever claim the name: before the first deploy, add
+  `"bucketNaming": "account-regional"` to `context` in `cdk.json`. Never change
+  it for an existing stack. Buckets cannot be renamed, so CloudFormation would
+  try to replace them.
+- **cdk-nag runs as a unit test.** A finding is either a real problem or needs a
+  written reason next to the resource (`_suppress_nag` in `pfb_stack.py`).
 - **CloudFront access logs use standard logging v2, not the legacy `Logging`
   block the SAM template uses.** The distribution has no `Logging` property;
   instead the stack creates `AWS::Logs::DeliverySource` /
@@ -107,11 +120,6 @@ cdk/
   - Delivery source names are unique per account and immutable. A pre-existing
     v2 delivery source for the same distribution (created by hand or via the
     console) will fail the stack until it is removed.
-- One intentional IAM difference from SAM: the OAC bucket policies grant
-  `s3:GetObject` but not `s3:GetObjectVersion` (CDK's
-  `S3BucketOrigin.with_origin_access_control` generates the former only).
-  CloudFront never issues versioned object requests through an OAC origin, so
-  the narrower grant is equivalent in behavior and slightly tighter.
 - Resource names use the same `public-file-browser-<kind>-<Unique>` pattern
   as the SAM template (`<Unique>` derived from the stack ID), so operational
   docs and scripts that match on that prefix work against either deployment.

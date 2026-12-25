@@ -1,1 +1,4 @@
-pytest==8.3.4
+pytest==9.2.0
+# cdk-nag 3 does not work with this aws-cdk-lib release: its rule packs are not
+# usable as Aspects from Python. Try again when either is upgraded.
+cdk-nag==2.38.2

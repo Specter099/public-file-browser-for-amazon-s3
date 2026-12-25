@@ -23,8 +23,8 @@ Parameters:
     Default: In New Tab
   VisibleStorageClasses:
     Type: String
-    Description: Comma-delimited list of storage classes to SHOW in directory listings. See S3 GetObject API Reference for possible values.
-    Default: STANDARD,STANDARD_IA,ONEZONE_IA,REDUCED_REDUNDANCY
+    Description: Comma-delimited list of storage classes to SHOW in directory listings. See S3 GetObject API Reference for possible values. Hidden files can still be downloaded by anyone who knows the name.
+    Default: STANDARD,STANDARD_IA,ONEZONE_IA,REDUCED_REDUNDANCY,INTELLIGENT_TIERING,GLACIER_IR
     AllowedPattern: '^[A-Z_]+(,[A-Z_]+)*$'
     ConstraintDescription: 'VisibleStorageClasses must be a comma-separated list of S3 storage class identifiers (uppercase letters and underscores).'
   CrossOriginRestriction:
@@ -33,6 +33,24 @@ Parameters:
     Default: '*'
     AllowedPattern: '^(\*|https://[A-Za-z0-9.-]+(:[0-9]+)?)$'
     ConstraintDescription: 'Must be either "*" or an https origin (no trailing slash).'
+  AlertEmail:
+    Type: String
+    Description: Email address for the budget and error alerts. Leave empty to create no budget or alarm.
+    Default: ''
+    AllowedPattern: '^$|^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    ConstraintDescription: AlertEmail must be empty or an email address.
+  MonthlyBudgetUSD:
+    Type: Number
+    Description: 'Monthly spend on CloudFront and S3, across the whole account, that the budget alerts are measured against. Alerts only: nothing is switched off. Used when AlertEmail is set.'
+    Default: 10
+    MinValue: 1
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
+  # CloudFront publishes its metrics only in us-east-1, so an alarm created in
+  # any other region would never fire.
+  CanAlarmOnErrors: !And
+    - !Condition HasAlertEmail
+    - !Equals [!Ref 'AWS::Region', us-east-1]
 Transform: AWS::Serverless-2016-10-31
 Resources:
   CloudFrontOriginAccessControl:
@@ -57,7 +75,6 @@ Resources:
       BucketName: !Sub
         - public-file-browser-website-${Unique}
         - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
-      AccessControl: Private
       LoggingConfiguration:
         DestinationBucketName: !Ref LoggingBucket
         LogFilePrefix: s3-website/
@@ -78,6 +95,8 @@ Resources:
             Status: Enabled
             NoncurrentVersionExpiration:
               NoncurrentDays: 90
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
   PublicFilesBucket:
     Type: AWS::S3::Bucket
     Metadata:
@@ -89,7 +108,6 @@ Resources:
       BucketName: !Sub
         - public-file-browser-files-${Unique}
         - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
-      AccessControl: Private
       LoggingConfiguration:
         DestinationBucketName: !Ref LoggingBucket
         LogFilePrefix: s3-files/
@@ -110,6 +128,8 @@ Resources:
             Status: Enabled
             NoncurrentVersionExpiration:
               NoncurrentDays: 90
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
       CorsConfiguration:
         CorsRules:
           - AllowedHeaders:
@@ -148,7 +168,6 @@ Resources:
             Effect: Allow
             Action:
               - s3:GetObject
-              - s3:GetObjectVersion
             Resource: !Sub
               - arn:${AWS::Partition}:s3:::public-file-browser-website-${Unique}/*
               - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
@@ -191,7 +210,6 @@ Resources:
             Effect: Allow
             Action:
               - s3:GetObject
-              - s3:GetObjectVersion
             Resource: !Sub
               - arn:${AWS::Partition}:s3:::public-file-browser-files-${Unique}/*
               - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
@@ -215,6 +233,7 @@ Resources:
   LoggingBucket:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Metadata:
       cfn_nag:
         rules_to_suppress:
@@ -232,7 +251,6 @@ Resources:
       BucketName: !Sub
         - public-file-browser-logging-${Unique}
         - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
-      AccessControl: Private
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
@@ -249,10 +267,15 @@ Resources:
         Status: Enabled
       LifecycleConfiguration:
         Rules:
-          - Id: DeleteOldVersionAfter90Days
+          # Logs hold visitors' IP addresses, so they are not kept forever. An
+          # expired log becomes a noncurrent version, which goes a week later.
+          - Id: DeleteLogsAfter90Days
             Status: Enabled
+            ExpirationInDays: 90
             NoncurrentVersionExpiration:
-              NoncurrentDays: 90
+              NoncurrentDays: 7
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
   LoggingBucketBucketPolicy:
     Type: AWS::S3::BucketPolicy
     Metadata:
@@ -310,12 +333,17 @@ Resources:
         Name: !Sub
           - public-file-browser-headers-${Unique}
           - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
-        Comment: Security response headers for the Public File Browser distribution.
+        Comment: Security response headers for the publicly shared files.
         SecurityHeadersConfig:
+          # Uploaded files share the site's origin, so script inside an uploaded
+          # HTML or SVG file would run as the site. With this header such files
+          # still open, but nothing in them executes.
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: "script-src 'none'; base-uri 'none'; form-action 'none'"
+            Override: true
           StrictTransportSecurity:
             AccessControlMaxAgeSec: 31536000
             IncludeSubdomains: true
-            Preload: true
             Override: true
           ContentTypeOptions:
             Override: true
@@ -325,6 +353,57 @@ Resources:
           FrameOptions:
             FrameOption: DENY
             Override: true
+  SiteResponseHeadersPolicy:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub
+          - public-file-browser-site-headers-${Unique}
+          - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+        Comment: Security response headers for the file browser web interface.
+        SecurityHeadersConfig:
+          # The app talks to exactly two services from the browser: Cognito for
+          # guest credentials and S3 for listings of the files bucket.
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: !Sub
+              - "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://cognito-identity.${AWS::Region}.${AWS::URLSuffix} https://public-file-browser-files-${Unique}.s3.${AWS::Region}.${AWS::URLSuffix}; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+              - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+            Override: true
+          StrictTransportSecurity:
+            AccessControlMaxAgeSec: 31536000
+            IncludeSubdomains: true
+            Override: true
+          ContentTypeOptions:
+            Override: true
+          ReferrerPolicy:
+            ReferrerPolicy: strict-origin-when-cross-origin
+            Override: true
+          FrameOptions:
+            FrameOption: DENY
+            Override: true
+  FilesCachePolicy:
+    # Objects uploaded without a Cache-Control header would stay cached for a day
+    # under the managed CachingOptimized policy, so a file deleted or replaced in
+    # the bucket would keep being served.
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub
+          - public-file-browser-files-${Unique}
+          - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+        Comment: Short default lifetime so removed files disappear quickly.
+        MinTTL: 0
+        DefaultTTL: 300
+        MaxTTL: 86400
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingBrotli: true
+          EnableAcceptEncodingGzip: true
+          CookiesConfig:
+            CookieBehavior: none
+          HeadersConfig:
+            HeaderBehavior: none
+          QueryStringsConfig:
+            QueryStringBehavior: none
   CloudFront:
     Type: AWS::CloudFront::Distribution
     DependsOn:
@@ -367,8 +446,7 @@ Resources:
           TargetOriginId: !Sub 'S3-Public-Files'
           ViewerProtocolPolicy: redirect-to-https
           Compress: true
-          # Magic number: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html#managed-cache-policies-list
-          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          CachePolicyId: !Ref FilesCachePolicy
           ResponseHeadersPolicyId: !Ref SecurityResponseHeadersPolicy
         DefaultRootObject: pfb_for_s3/index.html
         CacheBehaviors:
@@ -378,9 +456,9 @@ Resources:
             PathPattern: pfb_for_s3/*
             # Magic number: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html#managed-cache-policies-list
             CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
-            ResponseHeadersPolicyId: !Ref SecurityResponseHeadersPolicy
+            ResponseHeadersPolicyId: !Ref SiteResponseHeadersPolicy
         Enabled: true
-        HttpVersion: http2
+        HttpVersion: http2and3
         Origins:
           - DomainName: !Sub
               - public-file-browser-website-${Unique}.s3.${AWS::Region}.amazonaws.com
@@ -397,9 +475,76 @@ Resources:
               OriginAccessIdentity: ''
             OriginAccessControlId: !GetAtt CloudFrontOriginAccessControl.Id
         PriceClass: PriceClass_100
-        IPV6Enabled: false
+        IPV6Enabled: true
+  CustomSeedS3DataLogs:
+    # The stack creates the log group, and the function may write to it but not
+    # create one. Otherwise the function's last run during stack deletion would
+    # recreate the group just after CloudFormation removed it.
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W84
+            reason: Deployment logs hold no sensitive data; the default encryption is enough.
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: Deployment logs hold no sensitive data; the default encryption is enough.
+          - id: CKV_AWS_338
+            comment: Deployment logs are only useful for debugging recent deployments.
+    Properties:
+      LogGroupName: !Sub
+        - /public-file-browser/seed-${Unique}
+        - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+      RetentionInDays: 90
+  CustomSeedS3DataRole:
+    # Written out rather than left to SAM: the role SAM generates always carries
+    # AWSLambdaBasicExecutionRole, which allows creating log groups.
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: Seed-Website
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ListWebsiteBucket
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:ListBucketVersions
+                Resource: !GetAtt PublicWebsiteBucket.Arn
+              - Sid: PublishWebsite
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${PublicWebsiteBucket.Arn}/pfb_for_s3/*'
+              # Whole bucket: stack deletion has to remove every version of
+              # everything in it, or S3 refuses to delete the bucket.
+              - Sid: EmptyWebsiteBucketOnDelete
+                Effect: Allow
+                Action:
+                  - s3:DeleteObject
+                  - s3:DeleteObjectVersion
+                Resource: !Sub '${PublicWebsiteBucket.Arn}/*'
+              - Sid: WriteLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt CustomSeedS3DataLogs.Arn
+              - Sid: RefreshCachedSite
+                Effect: Allow
+                Action: cloudfront:CreateInvalidation
+                Resource: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${CloudFront}
   CustomSeedS3Data:
-    # Logging disabled on this function
     Type: AWS::Serverless::Function
     Metadata:
       cfn_nag:
@@ -422,21 +567,17 @@ Resources:
       CodeUri: seed_s3_data/
       Handler: app.handler
       Runtime: python3.13
-      Timeout: 30
+      # Covers the upload plus up to a minute of retries while a newly granted
+      # permission takes effect.
+      Timeout: 120
       Architectures:
         - arm64
       Environment:
         Variables:
           LOGURU_LEVEL: 'INFO'
-      Policies:
-        # AWSLambdaBasicExecutionRole intentionally omitted. If allowed, it will create
-        # a new log group during the deletion of the stack which cannot be cleaned up
-        # automatically. No way to prevent that or specify an order, so we choose to not
-        # allow logging at all.
-        - S3CrudPolicy:
-            BucketName: !Sub
-              - public-file-browser-website-${Unique}
-              - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+      Role: !GetAtt CustomSeedS3DataRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref CustomSeedS3DataLogs
   SeedS3Data:
     Type: Custom::SeedS3Data
     Properties:
@@ -447,6 +588,11 @@ Resources:
       FilesBucketName: !Ref PublicFilesBucket
       FilesOpenMode: !Ref FilesOpenTabMode
       VisibleStorageClasses: !Ref VisibleStorageClasses
+      DistributionId: !Ref CloudFront
+      # SHA-256 of seed_s3_data/website.zip, written by `npm run bundle`.
+      # CloudFormation calls the function again only when a property changes, so
+      # this is what makes a rebuilt bundle deploy.
+      SiteBundleHash: '7790f8f63edd63eed2a650c6f25a722f70bdf6baa3d5daa02b2d4c0d70f97e77'
   CognitoIdentityPool:
     Type: AWS::Cognito::IdentityPool
     Metadata:
@@ -504,6 +650,119 @@ Resources:
       IdentityPoolId: !Ref 'CognitoIdentityPool'
       Roles:
         unauthenticated: !GetAtt 'CognitoIdentityUnauthenticatedRole.Arn'
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Condition: HasAlertEmail
+    Properties:
+      Budget:
+        # No BudgetName: changing the email or amount can make CloudFormation
+        # replace the budget, which fails for fixed names.
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUSD
+          Unit: USD
+        # Account-wide for these two services: narrowing it to this stack would
+        # need cost allocation tags, which have to be activated by hand first.
+        CostFilters:
+          Service:
+            - Amazon CloudFront
+            - Amazon Simple Storage Service
+      NotificationsWithSubscribers:
+        - Notification:
+            ComparisonOperator: GREATER_THAN
+            NotificationType: ACTUAL
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - Address: !Ref AlertEmail
+              SubscriptionType: EMAIL
+        - Notification:
+            ComparisonOperator: GREATER_THAN
+            NotificationType: ACTUAL
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - Address: !Ref AlertEmail
+              SubscriptionType: EMAIL
+        - Notification:
+            ComparisonOperator: GREATER_THAN
+            NotificationType: FORECASTED
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - Address: !Ref AlertEmail
+              SubscriptionType: EMAIL
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Condition: CanAlarmOnErrors
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_26
+            comment: Alarm messages hold no sensitive data, and CloudWatch cannot publish to a topic encrypted with the AWS managed key.
+    Properties:
+      TopicName: !Sub
+        - public-file-browser-alerts-${Unique}
+        - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+  AlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Condition: CanAlarmOnErrors
+    Properties:
+      Topics:
+        - !Ref AlertTopic
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowPublishThroughSSLOnly
+            Effect: Deny
+            Principal: '*'
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - Sid: AllowAlarmsToPublish
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref 'AWS::AccountId'
+  AlertSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: CanAlarmOnErrors
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+  ServerErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: CanAlarmOnErrors
+    Properties:
+      AlarmName: !Sub
+        - public-file-browser-5xx-${Unique}
+        - Unique: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+      AlarmDescription: Over 5% of requests to the public file browser have failed with a server error for 15 minutes.
+      Namespace: AWS/CloudFront
+      MetricName: 5xxErrorRate
+      Dimensions:
+        - Name: DistributionId
+          Value: !Ref CloudFront
+        - Name: Region
+          Value: Global
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+      OKActions:
+        - !Ref AlertTopic
 Outputs:
   FileBrowserURL:
     Description: The web URL for the deployed Public File Browser for Amazon S3 solution

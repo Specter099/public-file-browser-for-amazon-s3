@@ -11,17 +11,19 @@ the SAM/CloudFormation template it replaces:
     where <Unique> is derived from the stack ID exactly as in the SAM
     template, so existing operational docs/scripts that match on that
     prefix keep working.
-  - The seeding Lambda intentionally has no AWSLambdaBasicExecutionRole (see
-    CustomSeedS3DataRole below) — granting it would create a CloudWatch log
-    group during stack deletion that cannot be cleaned up automatically.
+  - The seeding Lambda writes to a log group the stack owns, and may not
+    create one itself (see _create_seed_custom_resource). That is what lets
+    stack deletion clean up its logs.
 """
 
+import hashlib
 from pathlib import Path
 
 from aws_cdk import (
     Aws,
     CfnOutput,
     CfnParameter,
+    CfnResource,
     CustomResource,
     Duration,
     Fn,
@@ -38,6 +40,7 @@ from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
 from pfb_cdk.lambda_bundling import seed_lambda_bundling_options
+from pfb_cdk.monitoring import Monitoring
 
 # sam/seed_s3_data/ is reused as-is (app.py + website.zip) so the Lambda
 # source and the website bundle keep a single source of truth instead of
@@ -54,6 +57,35 @@ _CACHING_OPTIMIZED = cloudfront.CachePolicy.CACHING_OPTIMIZED
 # destination ARN and the bucket policy's Resource must agree on this — if
 # they diverge, delivery fails silently with no error surfaced anywhere.
 _CF_LOG_PREFIX = "cloudfront"
+
+# Context key choosing how buckets are named; see _bucket_naming.
+_BUCKET_NAMING_CONTEXT = "bucketNaming"
+
+# Uploaded files share the site's origin, so script inside an uploaded HTML or
+# SVG file would run as the site: it could register a service worker and replace
+# the home page for that visitor. With this header such files still open, but
+# nothing in them executes.
+_FILES_CSP = "script-src 'none'; base-uri 'none'; form-action 'none'"
+
+
+def _suppress_nag(construct: Construct, *rules: tuple[str, str]) -> None:
+    """Record why a cdk-nag rule does not apply, as (rule ID, reason) pairs.
+
+    Written as plain metadata so that only the tests depend on cdk-nag.
+    """
+    resource = (
+        construct
+        if isinstance(construct, CfnResource)
+        else construct.node.default_child
+    )
+    resource.add_metadata(
+        "cdk_nag",
+        {
+            "rules_to_suppress": [
+                {"id": rule, "reason": reason} for rule, reason in rules
+            ]
+        },
+    )
 
 
 class PublicFileBrowserStack(Stack):
@@ -83,16 +115,28 @@ class PublicFileBrowserStack(Stack):
             files_bucket, origin_access_control=oac
         )
 
-        headers_policy = self._create_security_headers_policy(unique)
         distribution = self._create_distribution(
-            unique, files_origin, website_origin, headers_policy
+            files_origin,
+            website_origin,
+            self._create_files_headers_policy(unique),
+            self._create_site_headers_policy(unique, files_bucket),
+            self._create_files_cache_policy(unique),
         )
         self._create_cloudfront_log_delivery(unique, distribution, logging_bucket)
 
         identity_pool, unauth_role = self._create_cognito(unique, files_bucket)
 
         self._create_seed_custom_resource(
-            website_bucket, files_bucket, identity_pool, params
+            unique, website_bucket, files_bucket, identity_pool, distribution, params
+        )
+
+        Monitoring(
+            self,
+            "Monitoring",
+            unique=unique,
+            distribution=distribution,
+            alert_email=params["alert_email"],
+            monthly_budget=params["monthly_budget"],
         )
 
         CfnOutput(
@@ -157,9 +201,13 @@ class PublicFileBrowserStack(Stack):
             type="String",
             description=(
                 "Comma-delimited list of storage classes to SHOW in directory "
-                "listings. See S3 GetObject API Reference for possible values."
+                "listings. See S3 GetObject API Reference for possible values. "
+                "Hidden files can still be downloaded by anyone who knows the name."
             ),
-            default="STANDARD,STANDARD_IA,ONEZONE_IA,REDUCED_REDUNDANCY",
+            default=(
+                "STANDARD,STANDARD_IA,ONEZONE_IA,REDUCED_REDUNDANCY,"
+                "INTELLIGENT_TIERING,GLACIER_IR"
+            ),
             allowed_pattern=r"^[A-Z_]+(,[A-Z_]+)*$",
             constraint_description=(
                 "VisibleStorageClasses must be a comma-separated list of S3 storage "
@@ -179,7 +227,33 @@ class PublicFileBrowserStack(Stack):
             allowed_pattern=r"^(\*|https://[A-Za-z0-9.-]+(:[0-9]+)?)$",
             constraint_description='Must be either "*" or an https origin (no trailing slash).',
         )
+        alert_email = CfnParameter(
+            self,
+            "AlertEmail",
+            type="String",
+            description=(
+                "Email address for the budget and error alerts. Leave empty to "
+                "create no budget or alarm."
+            ),
+            default="",
+            allowed_pattern=r"^$|^[^@\s]+@[^@\s]+\.[^@\s]+$",
+            constraint_description="AlertEmail must be empty or an email address.",
+        )
+        monthly_budget = CfnParameter(
+            self,
+            "MonthlyBudgetUSD",
+            type="Number",
+            description=(
+                "Monthly spend on CloudFront and S3, across the whole account, "
+                "that the budget alerts are measured against. Alerts only: "
+                "nothing is switched off. Used when AlertEmail is set."
+            ),
+            default=10,
+            min_value=1,
+        )
         return {
+            "alert_email": alert_email,
+            "monthly_budget": monthly_budget,
             "site_name": site_name,
             "files_open_tab_mode": files_open_tab_mode,
             "visible_storage_classes": visible_storage_classes,
@@ -194,11 +268,35 @@ class PublicFileBrowserStack(Stack):
     # ------------------------------------------------------------------
     # S3
     # ------------------------------------------------------------------
+    def _bucket_naming(self, kind: str, unique: str) -> dict:
+        """Name arguments for one bucket.
+
+        A bucket cannot be renamed, only replaced, so the original naming stays
+        the default and existing stacks are untouched. New stacks can opt in to
+        S3's account-regional namespace, where nobody else can ever claim the
+        name, by setting "bucketNaming": "account-regional" in cdk.json. Those
+        names do not include the stack's suffix, so they allow one such stack
+        per account.
+        """
+        naming = self.node.try_get_context(_BUCKET_NAMING_CONTEXT) or "global"
+        if naming == "account-regional":
+            return {
+                # S3 appends -<account ID>-<region>-an.
+                "bucket_name_prefix": f"public-file-browser-{kind}",
+                "bucket_namespace": s3.BucketNamespace.ACCOUNT_REGIONAL,
+            }
+        if naming == "global":
+            return {"bucket_name": f"public-file-browser-{kind}-{unique}"}
+        raise ValueError(
+            f"{_BUCKET_NAMING_CONTEXT} must be 'global' or 'account-regional', "
+            f"not {naming!r}"
+        )
+
     def _create_logging_bucket(self, unique: str) -> s3.Bucket:
         bucket = s3.Bucket(
             self,
             "LoggingBucket",
-            bucket_name=f"public-file-browser-logging-{unique}",
+            **self._bucket_naming("logging", unique),
             block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
             # ACLs are fully disabled. The SAM template uses
             # BUCKET_OWNER_PREFERRED because CloudFront standard logging
@@ -215,16 +313,29 @@ class PublicFileBrowserStack(Stack):
             enforce_ssl=True,
             removal_policy=RemovalPolicy.RETAIN,
             lifecycle_rules=[
+                # Logs hold visitors' IP addresses, so they are not kept
+                # forever. An expired log becomes a noncurrent version, which
+                # goes a week later.
                 s3.LifecycleRule(
-                    id="DeleteOldVersionAfter90Days",
+                    id="DeleteLogsAfter90Days",
                     enabled=True,
-                    noncurrent_version_expiration=Duration.days(90),
+                    expiration=Duration.days(90),
+                    noncurrent_version_expiration=Duration.days(7),
+                    abort_incomplete_multipart_upload_after=Duration.days(7),
                 )
             ],
         )
         # cfn_nag W35 / checkov CKV_AWS_18: unnecessary to log access to the
         # logging bucket itself.
         bucket.node.default_child.cfn_options.metadata = {
+            "cdk_nag": {
+                "rules_to_suppress": [
+                    {
+                        "id": "AwsSolutions-S1",
+                        "reason": "Unnecessary to log access to the logging bucket.",
+                    }
+                ]
+            },
             "cfn_nag": {
                 "rules_to_suppress": [
                     {
@@ -250,7 +361,7 @@ class PublicFileBrowserStack(Stack):
         return s3.Bucket(
             self,
             "PublicWebsiteBucket",
-            bucket_name=f"public-file-browser-website-{unique}",
+            **self._bucket_naming("website", unique),
             block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
             encryption=s3.BucketEncryption.S3_MANAGED,
             versioned=True,
@@ -269,6 +380,7 @@ class PublicFileBrowserStack(Stack):
                     id="DeleteOldVersionAfter90Days",
                     enabled=True,
                     noncurrent_version_expiration=Duration.days(90),
+                    abort_incomplete_multipart_upload_after=Duration.days(7),
                 )
             ],
         )
@@ -282,7 +394,7 @@ class PublicFileBrowserStack(Stack):
         return s3.Bucket(
             self,
             "PublicFilesBucket",
-            bucket_name=f"public-file-browser-files-{unique}",
+            **self._bucket_naming("files", unique),
             block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
             encryption=s3.BucketEncryption.S3_MANAGED,
             versioned=True,
@@ -298,6 +410,7 @@ class PublicFileBrowserStack(Stack):
                     id="DeleteOldVersionAfter90Days",
                     enabled=True,
                     noncurrent_version_expiration=Duration.days(90),
+                    abort_incomplete_multipart_upload_after=Duration.days(7),
                 )
             ],
             cors=[
@@ -319,19 +432,25 @@ class PublicFileBrowserStack(Stack):
     # ------------------------------------------------------------------
     # CloudFront
     # ------------------------------------------------------------------
-    def _create_security_headers_policy(
-        self, unique: str
+    def _create_headers_policy(
+        self, construct_id: str, name: str, comment: str, csp: str
     ) -> cloudfront.ResponseHeadersPolicy:
         return cloudfront.ResponseHeadersPolicy(
             self,
-            "SecurityResponseHeadersPolicy",
-            response_headers_policy_name=f"public-file-browser-headers-{unique}",
-            comment="Security response headers for the Public File Browser distribution.",
+            construct_id,
+            response_headers_policy_name=name,
+            comment=comment,
             security_headers_behavior=cloudfront.ResponseSecurityHeadersBehavior(
+                content_security_policy=cloudfront.ResponseHeadersContentSecurityPolicy(
+                    content_security_policy=csp,
+                    override=True,
+                ),
+                # No `preload`: it asks browsers to hard-code HTTPS for a whole
+                # registered domain, which is not this stack's decision to make
+                # and has no effect on cloudfront.net.
                 strict_transport_security=cloudfront.ResponseHeadersStrictTransportSecurity(
                     access_control_max_age=Duration.seconds(31536000),
                     include_subdomains=True,
-                    preload=True,
                     override=True,
                 ),
                 content_type_options=cloudfront.ResponseHeadersContentTypeOptions(
@@ -348,14 +467,68 @@ class PublicFileBrowserStack(Stack):
             ),
         )
 
+    def _create_files_headers_policy(
+        self, unique: str
+    ) -> cloudfront.ResponseHeadersPolicy:
+        return self._create_headers_policy(
+            "SecurityResponseHeadersPolicy",
+            f"public-file-browser-headers-{unique}",
+            "Security response headers for the publicly shared files.",
+            _FILES_CSP,
+        )
+
+    def _create_site_headers_policy(
+        self, unique: str, files_bucket: s3.Bucket
+    ) -> cloudfront.ResponseHeadersPolicy:
+        # The app talks to exactly two services from the browser: Cognito for
+        # guest credentials and S3 for listings of this one bucket.
+        cognito_origin = f"https://cognito-identity.{Aws.REGION}.{Aws.URL_SUFFIX}"
+        s3_origin = f"https://{files_bucket.bucket_regional_domain_name}"
+        return self._create_headers_policy(
+            "SiteResponseHeadersPolicy",
+            f"public-file-browser-site-headers-{unique}",
+            "Security response headers for the file browser web interface.",
+            "; ".join(
+                [
+                    "default-src 'none'",
+                    "script-src 'self'",
+                    "style-src 'self'",
+                    "img-src 'self' data:",
+                    f"connect-src 'self' {cognito_origin} {s3_origin}",
+                    "manifest-src 'self'",
+                    "base-uri 'none'",
+                    "form-action 'none'",
+                    "frame-ancestors 'none'",
+                ]
+            ),
+        )
+
+    def _create_files_cache_policy(self, unique: str) -> cloudfront.CachePolicy:
+        # Objects uploaded without a Cache-Control header would stay cached for
+        # a day under the managed CachingOptimized policy, so a file deleted or
+        # replaced in the bucket would keep being served. Five minutes is a
+        # revalidation, not a new download: unchanged files answer 304.
+        return cloudfront.CachePolicy(
+            self,
+            "FilesCachePolicy",
+            cache_policy_name=f"public-file-browser-files-{unique}",
+            comment="Short default lifetime so removed files disappear quickly.",
+            min_ttl=Duration.seconds(0),
+            default_ttl=Duration.minutes(5),
+            max_ttl=Duration.days(1),
+            enable_accept_encoding_gzip=True,
+            enable_accept_encoding_brotli=True,
+        )
+
     def _create_distribution(
         self,
-        unique: str,
         files_origin: origins.S3BucketOrigin,
         website_origin: origins.S3BucketOrigin,
-        headers_policy: cloudfront.ResponseHeadersPolicy,
+        files_headers_policy: cloudfront.ResponseHeadersPolicy,
+        site_headers_policy: cloudfront.ResponseHeadersPolicy,
+        files_cache_policy: cloudfront.CachePolicy,
     ) -> cloudfront.Distribution:
-        return cloudfront.Distribution(
+        distribution = cloudfront.Distribution(
             self,
             "CloudFront",
             comment="Public File Browser for Amazon S3 Static Website",
@@ -363,8 +536,8 @@ class PublicFileBrowserStack(Stack):
                 origin=files_origin,
                 viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
                 compress=True,
-                cache_policy=_CACHING_OPTIMIZED,
-                response_headers_policy=headers_policy,
+                cache_policy=files_cache_policy,
+                response_headers_policy=files_headers_policy,
             ),
             additional_behaviors={
                 "pfb_for_s3/*": cloudfront.BehaviorOptions(
@@ -372,7 +545,7 @@ class PublicFileBrowserStack(Stack):
                     viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
                     compress=True,
                     cache_policy=_CACHING_OPTIMIZED,
-                    response_headers_policy=headers_policy,
+                    response_headers_policy=site_headers_policy,
                 )
             },
             default_root_object="pfb_for_s3/index.html",
@@ -380,12 +553,35 @@ class PublicFileBrowserStack(Stack):
             # v2 (_create_cloudfront_log_delivery), not the distribution's
             # own legacy `Logging` block. Cookie logging stays off by
             # default, matching the SAM template's IncludeCookies: false.
-            http_version=cloudfront.HttpVersion.HTTP2,
+            http_version=cloudfront.HttpVersion.HTTP2_AND_3,
             price_class=cloudfront.PriceClass.PRICE_CLASS_100,
-            enable_ipv6=False,
+            enable_ipv6=True,
             # Uncomment to restrict access to the US, as in the SAM template.
             # geo_restriction=cloudfront.GeoRestriction.allowlist("US"),
+            #
+            # With a custom domain (domain_names + certificate), also set
+            # minimum_protocol_version to TLS_V1_2_2025. The default
+            # cloudfront.net certificate ignores that setting.
         )
+        _suppress_nag(
+            distribution,
+            ("AwsSolutions-CFR1", "Public site; visitors may come from any country."),
+            (
+                "AwsSolutions-CFR2",
+                "Static, read-only content. WAF would cost more than the site.",
+            ),
+            (
+                "AwsSolutions-CFR3",
+                "Access logs are delivered through standard logging v2, which "
+                "this rule does not recognise.",
+            ),
+            (
+                "AwsSolutions-CFR4",
+                "The minimum TLS version cannot be set on the default "
+                "cloudfront.net certificate.",
+            ),
+        )
+        return distribution
 
     def _create_cloudfront_log_delivery(
         self,
@@ -466,6 +662,14 @@ class PublicFileBrowserStack(Stack):
             identity_pool_name=f"public-file-browser-Identity-Pool-{unique}",
             allow_unauthenticated_identities=True,
         )
+        _suppress_nag(
+            identity_pool,
+            (
+                "AwsSolutions-COG7",
+                "Anonymous visitors list the bucket with guest credentials; "
+                "that is how the site works.",
+            ),
+        )
 
         unauth_role = iam.Role(
             self,
@@ -506,23 +710,67 @@ class PublicFileBrowserStack(Stack):
     # ------------------------------------------------------------------
     def _create_seed_custom_resource(
         self,
+        unique: str,
         website_bucket: s3.Bucket,
         files_bucket: s3.Bucket,
         identity_pool: cognito.CfnIdentityPool,
+        distribution: cloudfront.Distribution,
         params: dict,
     ) -> CustomResource:
-        # AWSLambdaBasicExecutionRole is intentionally NOT attached: granting it
-        # creates a CloudWatch log group during stack deletion that cannot be
-        # cleaned up automatically (no way to order log-group deletion before
-        # the role/function are gone). This function produces no CloudWatch
-        # logs by design; see CLAUDE.md.
+        # The stack creates the log group, and the function may write to it but
+        # not create one. AWSLambdaBasicExecutionRole is deliberately NOT
+        # attached: with it, the function's last run during stack deletion would
+        # recreate the group just after CloudFormation removed it.
+        log_group = logs.LogGroup(
+            self,
+            "CustomSeedS3DataLogs",
+            log_group_name=f"/public-file-browser/seed-{unique}",
+            retention=logs.RetentionDays.THREE_MONTHS,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
         seed_role = iam.Role(
             self,
             "CustomSeedS3DataRole",
             assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
         )
-        website_bucket.grant_read_write(seed_role)
-        website_bucket.grant_delete(seed_role)
+        for statement in (
+            iam.PolicyStatement(
+                sid="ListWebsiteBucket",
+                actions=["s3:ListBucket", "s3:ListBucketVersions"],
+                resources=[website_bucket.bucket_arn],
+            ),
+            iam.PolicyStatement(
+                sid="PublishWebsite",
+                actions=["s3:PutObject"],
+                resources=[website_bucket.arn_for_objects("pfb_for_s3/*")],
+            ),
+            iam.PolicyStatement(
+                # Whole bucket: stack deletion has to remove every version of
+                # everything in it, or S3 refuses to delete the bucket.
+                sid="EmptyWebsiteBucketOnDelete",
+                actions=["s3:DeleteObject", "s3:DeleteObjectVersion"],
+                resources=[website_bucket.arn_for_objects("*")],
+            ),
+            iam.PolicyStatement(
+                sid="WriteLogs",
+                actions=["logs:CreateLogStream", "logs:PutLogEvents"],
+                resources=[log_group.log_group_arn],
+            ),
+            iam.PolicyStatement(
+                sid="RefreshCachedSite",
+                actions=["cloudfront:CreateInvalidation"],
+                resources=[distribution.distribution_arn],
+            ),
+        ):
+            seed_role.add_to_policy(statement)
+        _suppress_nag(
+            seed_role.node.find_child("DefaultPolicy"),
+            (
+                "AwsSolutions-IAM5",
+                "Wildcards cover object keys and log streams inside this "
+                "stack's own website bucket and log group.",
+            ),
+        )
 
         seed_function = lambda_.Function(
             self,
@@ -531,11 +779,21 @@ class PublicFileBrowserStack(Stack):
             architecture=lambda_.Architecture.ARM_64,
             handler="app.handler",
             role=seed_role,
-            timeout=Duration.seconds(30),
+            # Covers the upload plus up to a minute of retries while a newly
+            # granted permission takes effect.
+            timeout=Duration.seconds(120),
             environment={"LOGURU_LEVEL": "INFO"},
+            log_group=log_group,
             code=lambda_.Code.from_asset(
                 str(_SEED_S3_DATA_DIR),
                 bundling=seed_lambda_bundling_options(_SEED_S3_DATA_DIR),
+            ),
+        )
+        _suppress_nag(
+            seed_function,
+            (
+                "AwsSolutions-L1",
+                "Pinned to the runtime the vendored dependencies are built for.",
             ),
         )
 
@@ -553,5 +811,11 @@ class PublicFileBrowserStack(Stack):
                 "VisibleStorageClasses": params[
                     "visible_storage_classes"
                 ].value_as_string,
+                "DistributionId": distribution.distribution_id,
+                # CloudFormation calls the function again only when a property
+                # changes, so this is what makes a rebuilt website.zip deploy.
+                "SiteBundleHash": hashlib.sha256(
+                    (_SEED_S3_DATA_DIR / "website.zip").read_bytes()
+                ).hexdigest(),
             },
         )

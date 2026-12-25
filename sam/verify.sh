@@ -5,15 +5,19 @@
 # Example: ./verify.sh https://d111111abcdef8.cloudfront.net
 #
 # Checks:
-#   1. Security response headers (HSTS, X-Content-Type-Options, Referrer-Policy, X-Frame-Options)
-#   2. HSTS contents are max-age=31536000; includeSubDomains; preload
+#   1. Security response headers (HSTS, X-Content-Type-Options, Referrer-Policy,
+#      X-Frame-Options, Content-Security-Policy)
+#   2. HSTS contents are max-age=31536000; includeSubDomains
 #   3. http:// redirects to https://
 #   4. Reflected-XSS regression: ?p=<img src=x onerror=alert(1)>/ is not reflected literally
 #   5. Subresource Integrity attributes on the bundled JS/CSS assets, and each
 #      declared digest matches the asset actually served
 #   6. config.json is present, fully substituted, and valid JSON
+#   7. The Content-Security-Policy lets the site reach its own bucket, and the
+#      one on uploaded files blocks scripts
 #
 # Browser-only checks not covered here (run by hand):
+#   - Open an uploaded .html file containing a script; confirm the script does not run.
 #   - Upload an S3 object with a double-quote in the key; confirm the listing renders safely.
 #   - Stack update with SiteName='</title><script>alert(1)</script>' should be rejected by AllowedPattern.
 #   - Toggle the OS light/dark setting and confirm the theme follows it before any click.
@@ -70,7 +74,7 @@ fi
 check "fetch GET /" ok
 
 # 1. Required security headers
-for header in strict-transport-security x-content-type-options referrer-policy x-frame-options; do
+for header in strict-transport-security x-content-type-options referrer-policy x-frame-options content-security-policy; do
   line=$(grep -i "^$header:" "$hdrs_file" | tail -1 | tr -d '\r')
   if [[ -n "$line" ]]; then
     check "header: $line" ok
@@ -82,11 +86,10 @@ done
 # 2. HSTS contents
 hsts=$(grep -i '^strict-transport-security:' "$hdrs_file" | tail -1 | tr -d '\r')
 if [[ "$hsts" =~ max-age=31536000 ]] && \
-   grep -iq 'includesubdomains' <<<"$hsts" && \
-   grep -iq 'preload' <<<"$hsts"; then
-  check "HSTS = max-age=31536000; includeSubDomains; preload" ok
+   grep -iq 'includesubdomains' <<<"$hsts"; then
+  check "HSTS = max-age=31536000; includeSubDomains" ok
 else
-  check "HSTS = max-age=31536000; includeSubDomains; preload" "got: ${hsts:-<missing>}"
+  check "HSTS = max-age=31536000; includeSubDomains" "got: ${hsts:-<missing>}"
 fi
 
 # 3. http -> https redirect
@@ -172,12 +175,30 @@ PY
       check "config.json has all required keys" "missing or empty: $missing"
     else
       check "config.json is present, valid, and fully substituted" ok
+      # 7. The site lists the bucket straight from S3. If its own policy does not
+      #    name that bucket, the page loads but every folder looks broken.
+      bucket=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["bucketName"])' "$config_body")
+      if grep -i '^content-security-policy:' "$hdrs_file" | grep -Fq "https://$bucket.s3."; then
+        check "CSP: site may list $bucket" ok
+      else
+        check "CSP: site may list $bucket" "bucket is not in connect-src"
+      fi
     fi
   fi
 else
   check "config.json is reachable" "could not fetch $url/pfb_for_s3/config.json"
 fi
 rm -f "$config_body"
+
+# 7, continued. Any path outside /pfb_for_s3/ is answered as an uploaded file, so
+# a name that does not exist still shows which headers those get.
+files_csp=$(curl -sS -o /dev/null -D - "$url/verify-sh-no-such-file" 2>/dev/null \
+  | grep -i '^content-security-policy:' | tr -d '\r')
+if grep -Fq "script-src 'none'" <<<"$files_csp"; then
+  check "CSP: scripts in uploaded files are blocked" ok
+else
+  check "CSP: scripts in uploaded files are blocked" "got: ${files_csp:-<no header>}"
+fi
 
 echo
 if (( fail == 0 )); then

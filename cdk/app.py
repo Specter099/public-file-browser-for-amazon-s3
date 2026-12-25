@@ -9,6 +9,9 @@ app = cdk.App()
 PublicFileBrowserStack(
     app,
     "PublicFileBrowserForAmazonS3",
+    # CloudFront's log delivery and metrics exist only in us-east-1. Without
+    # this, a deploy from a shell set to another region fails halfway through.
+    env=cdk.Environment(region="us-east-1"),
     description=(
         "Public File Browser for Amazon S3. "
         "**WARNING** This template creates resources which incur charges. "
