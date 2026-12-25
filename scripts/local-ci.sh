@@ -78,6 +78,7 @@ ci.yml job: bundle   (this repo — "Repo Invariants")
   ci parity               scripts/check_ci_parity.py
   cfn-lint                cfn-lint sam/template.yaml
   pip-audit (lambda)      pip-audit -r sam/seed_s3_data/requirements.txt
+  cdk synth (deploy CLI)  scripts/check-cdk-synth.sh
   npm audit               npm audit --omit=dev --prefix frontend
   bundle freshness        scripts/check-bundle-freshness.sh
 
@@ -296,6 +297,12 @@ elif ! python3 -c 'import sys; sys.exit(sys.version_info[:2] != (3, 13))'; then
   missing "pip-audit (lambda)" "needs a Python 3.13 environment, the Lambda's runtime"
 else
   run "pip-audit (lambda)" required pip-audit -r sam/seed_s3_data/requirements.txt
+fi
+
+if [ "$FAST" = 1 ]; then
+  skip "cdk synth (deploy CLI)" "--fast"
+else
+  run "cdk synth (deploy CLI)" required ./scripts/check-cdk-synth.sh
 fi
 
 if [ "$FAST" = 1 ]; then
