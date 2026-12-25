@@ -101,7 +101,7 @@ cdk/
   it for an existing stack. Buckets cannot be renamed, so CloudFormation would
   try to replace them.
 - **cdk-nag runs as a unit test.** A finding is either a real problem or needs a
-  written reason next to the resource (`_suppress_nag` in `pfb_stack.py`).
+  written reason next to the resource (`_suppress_nag` in `pfb_stack.py`, which uses CDK's `Validations.acknowledge`).
 - **CloudFront access logs use standard logging v2, not the legacy `Logging`
   block the SAM template uses.** The distribution has no `Logging` property;
   instead the stack creates `AWS::Logs::DeliverySource` /
