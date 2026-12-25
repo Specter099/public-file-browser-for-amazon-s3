@@ -20,7 +20,9 @@ library only. Safe to run again. Prints each change and asks before making any.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
+import re
 import subprocess  # nosec B404 - fixed argv, no shell
 import sys
 import time
@@ -122,7 +124,8 @@ def review_permissions(account: str) -> dict:
 
 def loose_subjects(trust: dict, repo_name: str) -> list[str]:
     """Subjects in a trust policy that let any branch of the repository in."""
-    owner, name = repo_name.lower().split("/")
+    # Drop the numeric IDs of GitHub's newer subject format before comparing.
+    any_job = f"repo:{repo_name.lower()}:"
     found = []
     for statement in trust.get("Statement", []):
         if OIDC_HOST not in json.dumps(statement):
@@ -130,15 +133,12 @@ def loose_subjects(trust: dict, repo_name: str) -> list[str]:
         for operator in statement.get("Condition", {}).values():
             values = operator.get(f"{OIDC_HOST}:sub", [])
             for value in [values] if isinstance(values, str) else values:
-                lowered = value.lower()
-                covers_repo = (
-                    lowered == "*"
-                    or lowered.startswith((f"repo:{owner}/*", f"repo:{owner}@"))
-                    or f"/{name}:" in lowered
-                    or f"/{name}*" in lowered
+                pattern = re.sub(r"@[\d*]+", "", value.lower())
+                covers_repo = any(
+                    fnmatch.fnmatchcase(any_job + job, pattern)
+                    for job in ("ref:refs/heads/any-branch", "pull_request")
                 )
-                any_branch = "*" in value or value.endswith(":pull_request")
-                if covers_repo and any_branch:
+                if covers_repo:
                     found.append(value)
     return found
 
