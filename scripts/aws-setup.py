@@ -5,8 +5,9 @@
 
   github   Let pull requests read the stack, and only the main branch deploy it.
            Creates a read-only IAM role for CI, stores its ARN in GitHub, limits
-           the `production` environment to protected branches, and reports IAM
-           roles this repository could assume from any branch.
+           the `production` environment to protected branches, requires the
+           "CI Passed" check before merging, turns on Dependabot, and reports
+           IAM roles this repository could assume from any branch.
 
   stack    Finish configuring a deployed stack: alert email and budget, the CORS
            origin (instead of a second deploy by hand), and the storage classes
@@ -27,6 +28,8 @@ import time
 REGION = "us-east-1"
 STACK = "PublicFileBrowserForAmazonS3"
 REVIEW_ROLE = "public-file-browser-ci-review"
+REQUIRED_CHECK = "CI Passed"
+GITHUB_ACTIONS_APP_ID = 15368
 OIDC_HOST = "token.actions.githubusercontent.com"
 OLD_STORAGE_CLASSES = "STANDARD,STANDARD_IA,ONEZONE_IA,REDUCED_REDUNDANCY"
 NEW_STORAGE_CLASSES = OLD_STORAGE_CLASSES + ",INTELLIGENT_TIERING,GLACIER_IR"
@@ -158,6 +161,7 @@ def configure_github(_args: argparse.Namespace) -> None:
     print("  - create the GitHub environment `review` and the repository secret")
     print("    AWS_REVIEW_ROLE_ARN")
     print("  - allow only protected branches to use the `production` environment")
+    print(f"  - require the `{REQUIRED_CHECK}` check before merging to main")
     print("  - turn on Dependabot alerts and security updates")
     confirm("Continue?")
 
@@ -218,6 +222,7 @@ def configure_github(_args: argparse.Namespace) -> None:
         stdin=f"arn:aws:iam::{account}:role/{REVIEW_ROLE}",
     )
     restrict_production(name)
+    require_ci(name)
     run("gh", "api", "-X", "PUT", f"repos/{name}/vulnerability-alerts")
     run("gh", "api", "-X", "PUT", f"repos/{name}/automated-security-fixes")
     print("\nDone. Pull request checks now use the read-only role.")
@@ -248,6 +253,79 @@ def restrict_production(name: str) -> None:
                 {"type": item["type"], "id": item["reviewer"]["id"]}
                 for item in rule["reviewers"]
             ]
+    run("gh", "api", "-X", "PUT", path, "--input", "-", stdin=json.dumps(body))
+
+
+def require_ci(name: str) -> None:
+    path = f"repos/{name}/branches/main/protection"
+    try:
+        current = run("gh", "api", path)
+    except CommandError as error:
+        if "404" not in str(error):
+            raise
+        current = {}
+
+    def enabled(setting: str) -> bool:
+        return current.get(setting, {}).get("enabled", False)
+
+    def logins(group: dict | None, key: str, field: str) -> list[str]:
+        return [item[field] for item in (group or {}).get(key, [])]
+
+    def actors(group: dict) -> dict:
+        return {
+            "users": logins(group, "users", "login"),
+            "teams": logins(group, "teams", "slug"),
+            "apps": logins(group, "apps", "slug"),
+        }
+
+    # This call replaces every setting, so carry over the ones already there.
+    checks = current.get("required_status_checks") or {}
+    required = [
+        # GitHub reports "any app" as null but expects -1 back.
+        {"context": check["context"], "app_id": check["app_id"] or -1}
+        for check in checks.get("checks", [])
+        if check["context"] != REQUIRED_CHECK
+    ]
+    required.append({"context": REQUIRED_CHECK, "app_id": GITHUB_ACTIONS_APP_ID})
+    reviews = current.get("required_pull_request_reviews")
+    if reviews is not None:
+        body_reviews = {
+            key: reviews[key]
+            for key in (
+                "dismiss_stale_reviews",
+                "require_code_owner_reviews",
+                "require_last_push_approval",
+                "required_approving_review_count",
+            )
+            if key in reviews
+        }
+        for key in ("dismissal_restrictions", "bypass_pull_request_allowances"):
+            if key in reviews:
+                body_reviews[key] = actors(reviews[key])
+    else:
+        body_reviews = None
+    restrictions = current.get("restrictions")
+    body = {
+        "required_status_checks": {
+            "strict": checks.get("strict", False),
+            "checks": required,
+        },
+        "required_pull_request_reviews": body_reviews,
+        "restrictions": actors(restrictions) if restrictions else None,
+        **{
+            setting: enabled(setting)
+            for setting in (
+                "enforce_admins",
+                "required_linear_history",
+                "allow_force_pushes",
+                "allow_deletions",
+                "block_creations",
+                "required_conversation_resolution",
+                "lock_branch",
+                "allow_fork_syncing",
+            )
+        },
+    }
     run("gh", "api", "-X", "PUT", path, "--input", "-", stdin=json.dumps(body))
 
 
