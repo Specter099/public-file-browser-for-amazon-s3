@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uploaded files from running. Uploaded files share the site's origin, so such a
   script could previously take over the site for whoever opened the file.
 - CD checks the live site with `sam/verify.sh` after every deploy.
+- `scripts/check-cdk-synth.sh`: CI synthesizes with the CDK CLI version that
+  deploys, so an `aws-cdk-lib` bump the CLI cannot read fails before the merge.
 - `scripts/aws-setup.py`: read-only AWS access for pull request checks, deploy
   access for protected branches only, and settings for a deployed stack.
 - Dependabot, `cfn-lint`, `cdk-nag`, and audits of the Lambda's and the

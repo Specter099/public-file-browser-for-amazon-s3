@@ -6,7 +6,7 @@ from pathlib import Path
 
 import aws_cdk as cdk
 import pytest
-from aws_cdk.assertions import Annotations, Capture, Match, Template
+from aws_cdk.assertions import Capture, Match, Template
 from cdk_nag import AwsSolutionsChecks
 
 from pfb_cdk.pfb_stack import PublicFileBrowserStack
@@ -702,17 +702,9 @@ def test_unknown_bucket_naming_is_rejected():
 
 def test_cdk_nag_has_no_unexplained_findings():
     # A finding here is either a real problem or needs a written reason next to
-    # the resource; see _suppress_nag in pfb_stack.py.
+    # the resource; see _suppress_nag in pfb_stack.py. cdk-nag 3 runs as a CDK
+    # policy-validation plugin and fails synth, listing each finding.
     app = cdk.App(context=_CDK_JSON["context"] | {"aws:cdk:bundling-stacks": []})
-    stack = PublicFileBrowserStack(app, "NagStack")
-    cdk.Aspects.of(stack).add(AwsSolutionsChecks())
-    annotations = Annotations.from_stack(stack)
-    pattern = Match.string_like_regexp("AwsSolutions-.*")
-    findings = [
-        f"{finding.id}: {finding.entry.data}"
-        for finding in (
-            *annotations.find_error("*", pattern),
-            *annotations.find_warning("*", pattern),
-        )
-    ]
-    assert findings == []
+    PublicFileBrowserStack(app, "NagStack")
+    cdk.Validations.of(app).add_plugins(AwsSolutionsChecks(app))
+    app.synth()
