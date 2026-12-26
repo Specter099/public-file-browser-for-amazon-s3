@@ -100,6 +100,10 @@ cdk/
   `"bucketNaming": "account-regional"` to `context` in `cdk.json`. Never change
   it for an existing stack. Buckets cannot be renamed, so CloudFormation would
   try to replace them.
+- **Site name.** `"siteName"` in `context` in `cdk.json` names the site, and is
+  set to this deployment's name: change it for your own. Remove it to use the
+  `SiteName` parameter instead. A changed parameter default would not rename a
+  deployed site, because CloudFormation keeps the value a stack already has.
 - **cdk-nag runs as a unit test.** A finding is either a real problem or needs a
   written reason next to the resource (`_suppress_nag` in `pfb_stack.py`, which uses CDK's `Validations.acknowledge`).
 - **CloudFront access logs use standard logging v2, not the legacy `Logging`
