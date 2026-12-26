@@ -17,6 +17,7 @@ the SAM/CloudFormation template it replaces:
 """
 
 import hashlib
+import re
 from pathlib import Path
 
 from aws_cdk import (
@@ -62,6 +63,11 @@ _CF_LOG_PREFIX = "cloudfront"
 
 # Context key choosing how buckets are named; see _bucket_naming.
 _BUCKET_NAMING_CONTEXT = "bucketNaming"
+
+# Context key naming the site; see _site_name.
+_SITE_NAME_CONTEXT = "siteName"
+_SITE_NAME_MAX_LENGTH = 80
+_SITE_NAME_PATTERN = r"^[A-Za-z0-9 .,'\-_:()]+$"
 
 # Uploaded files share the site's origin, so script inside an uploaded HTML or
 # SVG file would run as the site: it could register a service worker and replace
@@ -175,8 +181,28 @@ class PublicFileBrowserStack(Stack):
     # ------------------------------------------------------------------
     # Parameters
     # ------------------------------------------------------------------
-    def _create_parameters(self) -> dict:
-        site_name = CfnParameter(
+    def _site_name(self) -> str:
+        """The site's title: "siteName" from cdk.json, or the SiteName parameter.
+
+        A parameter's default applies only when a stack is created, and the CD
+        workflow passes no parameters, so changing it never renames a deployed
+        site. A name in cdk.json does. The parameter is then left out, so there
+        is only one place to set the name.
+        """
+        site_name = self.node.try_get_context(_SITE_NAME_CONTEXT)
+        if site_name is not None:
+            # The parameter's own constraints do not apply to a literal value.
+            if (
+                not isinstance(site_name, str)
+                or len(site_name) > _SITE_NAME_MAX_LENGTH
+                or not re.fullmatch(_SITE_NAME_PATTERN, site_name)
+            ):
+                raise ValueError(
+                    f"{_SITE_NAME_CONTEXT} in cdk.json must be 1-80 characters, "
+                    "alphanumeric plus space and the punctuation . , ' - _ : ( )"
+                )
+            return site_name
+        return CfnParameter(
             self,
             "SiteName",
             type="String",
@@ -187,13 +213,15 @@ class PublicFileBrowserStack(Stack):
             ),
             default="AnyCompany Public Files",
             min_length=1,
-            max_length=80,
-            allowed_pattern=r"^[A-Za-z0-9 .,'\-_:()]+$",
+            max_length=_SITE_NAME_MAX_LENGTH,
+            allowed_pattern=_SITE_NAME_PATTERN,
             constraint_description=(
                 "SiteName must be 1-80 characters, alphanumeric plus space and the "
                 "punctuation . , ' - _ : ( )"
             ),
-        )
+        ).value_as_string
+
+    def _create_parameters(self) -> dict:
         files_open_tab_mode = CfnParameter(
             self,
             "FilesOpenTabMode",
@@ -261,7 +289,7 @@ class PublicFileBrowserStack(Stack):
         return {
             "alert_email": alert_email,
             "monthly_budget": monthly_budget,
-            "site_name": site_name,
+            "site_name": self._site_name(),
             "files_open_tab_mode": files_open_tab_mode,
             "visible_storage_classes": visible_storage_classes,
             "cross_origin_restriction": cross_origin_restriction,
@@ -817,7 +845,7 @@ class PublicFileBrowserStack(Stack):
             service_token=seed_function.function_arn,
             resource_type="Custom::SeedS3Data",
             properties={
-                "SiteName": params["site_name"].value_as_string,
+                "SiteName": params["site_name"],
                 "IdentityPoolId": identity_pool.ref,
                 "PublicWebsiteBucket": website_bucket.bucket_name,
                 "FilesBucketName": files_bucket.bucket_name,

@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dependabot, `cfn-lint`, `cdk-nag`, and audits of the Lambda's and the
   frontend's production dependencies.
 - CDK: optional account-regional bucket names for new stacks.
+- CDK: `siteName` in `cdk.json` names the site, so a rename is a pull request.
+  Set to "Public Files" for this deployment.
 - GitHub Actions CI and CD (`.github/workflows/ci.yml`, `.github/workflows/cd.yml`)
   built on the org's shared reusable workflows in `Specter099/.github`. CI runs on
   pull requests only; CD runs on push to `main` and does not re-run the CI suite.

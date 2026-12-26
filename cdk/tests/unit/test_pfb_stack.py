@@ -24,6 +24,9 @@ _BASIC_EXECUTION_ROLE_SUFFIX = "service-role/AWSLambdaBasicExecutionRole"
 _CDK_JSON = json.loads(
     (Path(__file__).resolve().parent.parent.parent / "cdk.json").read_text()
 )
+# This deployment's own name. Left out so the shared template covers the SiteName
+# parameter; the name itself has its own tests.
+_SITE_NAME = _CDK_JSON["context"].pop("siteName")
 
 
 def _bucket_name_prefix(bucket_resource: dict) -> str:
@@ -57,6 +60,26 @@ def test_site_name_parameter(template: Template):
             "AllowedPattern": r"^[A-Za-z0-9 .,'\-_:()]+$",
         },
     )
+
+
+def _stack_named(site_name) -> PublicFileBrowserStack:
+    app = cdk.App(
+        context=_CDK_JSON["context"]
+        | {"siteName": site_name, "aws:cdk:bundling-stacks": []}
+    )
+    return PublicFileBrowserStack(app, "NamedStack")
+
+
+def test_site_name_from_cdk_json_replaces_the_parameter():
+    template = Template.from_stack(_stack_named(_SITE_NAME))
+    template.has_resource_properties("Custom::SeedS3Data", {"SiteName": _SITE_NAME})
+    assert "SiteName" not in template.to_json()["Parameters"]
+
+
+@pytest.mark.parametrize("site_name", ["", "x" * 81, "</title><script>", "Files\n", 7])
+def test_invalid_site_name_in_cdk_json_is_rejected(site_name):
+    with pytest.raises(Exception, match="siteName"):
+        _stack_named(site_name)
 
 
 def test_files_open_tab_mode_parameter(template: Template):
