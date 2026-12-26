@@ -92,6 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which SAM had been attaching despite the template's intent.
 
 ### Removed
+- The "Powered by Public File Browser for Amazon S3" line at the bottom of the page.
 - The `website/` directory and its committed vendor libraries, superseded by
   `frontend/`.
 
