@@ -42,6 +42,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks `config.json` is present, valid, and fully substituted.
 
 ### Changed
+- **New look for the file browser:** a dark header with the folder name as the
+  title, folders drawn as folders above the files, colored file-type tags, and
+  sizes and dates shown on phones. Listings with more than 12 folders, or more
+  than one page, keep folders as rows.
+- The site's Content-Security-Policy allows fonts from the site itself
+  (`font-src 'self'`), for the bundled Inter and Bricolage Grotesque.
 - **Stack updates now republish the website** when its bundle or a parameter has
   changed, and clear CloudFront's copy. This overwrites files customized by hand
   in the website bucket; previous versions are kept for 90 days.

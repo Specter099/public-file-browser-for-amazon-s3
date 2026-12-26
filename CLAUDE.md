@@ -17,7 +17,7 @@
 │   └── src/
 │       ├── main.tsx            # Loads config.json, then mounts the app
 │       ├── App.tsx             # Page composition + data fetching
-│       ├── components/         # Breadcrumbs, Toolbar, ListingTable, ListingGrid, FileIcon
+│       ├── components/         # Breadcrumbs, FilterBox, FolderShelf, ListingTable, ListingGrid, FileTag, ...
 │       └── lib/                # config, s3, sort, format, fileKind, hooks (+ *.test.ts)
 ├── sam/                        # AWS SAM infrastructure
 │   ├── template.yaml           # CloudFormation/SAM template 
@@ -54,7 +54,8 @@ and `website.zip` directly rather than duplicating them.
 
 **Frontend:** React 19 + TypeScript, built with Vite, styled with Tailwind CSS 4
 - AWS SDK v3 (`@aws-sdk/client-s3` + `@aws-sdk/credential-provider-cognito-identity`)
-- No UI component library, no icon font — icons are inline SVG (`src/components/FileIcon.tsx`)
+- No UI component library, no icon font — icons are inline SVG, and file types are extension tags (`src/components/FileTag.tsx`)
+- Fonts (Inter, Bricolage Grotesque) are bundled from npm, not loaded from a font CDN: the site's CSP allows `font-src 'self'` only
 - Tests: Vitest + React Testing Library (jsdom)
 
 **Infrastructure:** AWS SAM (CloudFormation), with an AWS CDK (Python) equivalent under `cdk/`
@@ -293,7 +294,7 @@ Known items intentionally deferred (they change behavior or deploy semantics and
 | Runtime config schema/parsing | `frontend/public/config.json`, `frontend/src/lib/config.ts` |
 | Page shell, build config, SRI generation | `frontend/index.html`, `frontend/vite.config.ts` |
 | Theme, colors, global styles | `frontend/src/styles.css`, `frontend/src/lib/useTheme.ts` |
-| File type icons / thumbnail policy | `frontend/src/components/FileIcon.tsx`, `frontend/src/lib/fileKind.ts` |
+| File type tags / thumbnail policy | `frontend/src/components/FileTag.tsx`, `frontend/src/lib/fileKind.ts` |
 | AWS infrastructure (buckets, CDN, IAM, headers policy) — SAM | `sam/template.yaml` |
 | AWS infrastructure — CDK | `cdk/pfb_cdk/pfb_stack.py` |
 | Deployment logic (file upload/config substitution) | `sam/seed_s3_data/app.py` (shared by both SAM and CDK) |
@@ -315,6 +316,7 @@ Known items intentionally deferred (they change behavior or deploy semantics and
 - The `samconfig.toml` file (SAM deployment config) and `.aws-sam/` are gitignored.
 - S3 buckets have encryption, versioning, and a 90-day noncurrent-version expiry configured in the SAM template. The logging bucket has `DeletionPolicy: Retain`, and its logs expire after 90 days.
 - The frontend sorts folders above files only when the listing is a single un-truncated page (<1000 objects); otherwise it uses S3's lexicographic order. This is deliberate — see the comment in `sortEntries()` in `frontend/src/lib/sort.ts` and the FAQ in `README.md`. An explicit user sort (clicking a column header) does regroup folders even on a truncated page, since the user asked for that ordering. Key comparison is by byte value, matching S3's own ordering — deliberately not `localeCompare`, which would diverge from S3's pagination order.
+- Folders are drawn on a shelf above the files (`FolderShelf.tsx`) only on a single-page listing with at most 12 of them (`MAX_SHELF_FOLDERS` in `App.tsx`). Otherwise they are rows in the listing, so the ordering rule above still holds on paginated listings.
 - The Lambda's `requirements.txt` files are exported from Poetry: run `poetry lock --regenerate` and `poetry export --without-hashes -o requirements.txt` (needs `poetry-plugin-export`) in `sam/seed_s3_data/` or `sam/tests/`. Their `python_version == "3.13"` markers mean pip-audit on any other Python version silently audits nothing.
 - `CHANGELOG.md` follows Keep a Changelog; the last released version is 1.0.0.
 - `cdk/pfb_cdk/lambda_bundling.py`'s local bundler drops those `python_version` markers before installing (otherwise pip evaluates them against the synth host and resolves to an empty install on anything older than 3.13), skips `sys_platform`-gated non-Linux requirements, and cross-installs wheels for `manylinux2014_aarch64`/Python 3.13 regardless of the host — this is what lets `cdk synth`/tests work with no Docker daemon available.

@@ -3,28 +3,24 @@
 import { useState } from "react";
 
 import { isThumbnailable } from "../lib/fileKind.ts";
-import { formatSize, formatTimestamp } from "../lib/format.ts";
+import { formatFileDetail } from "../lib/format.ts";
 import { objectUrl, type Entry } from "../lib/s3.ts";
 import { locationToSearch } from "../lib/useBrowserLocation.ts";
-import { FileIcon } from "./FileIcon.tsx";
+import { FileTag } from "./FileTag.tsx";
+import { FolderMark } from "./FolderMark.tsx";
 
 export interface ListingGridProps {
   entries: readonly Entry[];
   onNavigate: (prefix: string) => void;
-  parent: string | null;
   filesOpenInNewTab: boolean;
 }
 
 const tileClass =
-  "group flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3 transition-colors " +
-  "hover:border-brand/60 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 " +
-  "dark:hover:border-brand/50 dark:hover:bg-slate-800/60";
-
-const previewClass =
-  "flex aspect-square items-center justify-center overflow-hidden rounded-lg bg-slate-100 dark:bg-slate-800";
+  "group flex flex-col overflow-hidden rounded-[6px_24px_14px_14px] border border-line bg-sheet " +
+  "transition-colors hover:border-soft";
 
 /**
- * Thumbnail for an image object. Falls back to the file icon if the image fails
+ * Thumbnail for an image object. Falls back to the file tag if the image fails
  * to load, so a broken or non-image payload with an image extension does not
  * leave an empty tile.
  */
@@ -32,7 +28,7 @@ function Thumbnail({ entry }: { entry: Extract<Entry, { kind: "file" }> }) {
   const [failed, setFailed] = useState(false);
 
   if (failed || !isThumbnailable(entry.key)) {
-    return <FileIcon itemKey={entry.key} className="size-10" />;
+    return <FileTag itemKey={entry.key} size="tile" />;
   }
 
   return (
@@ -42,41 +38,30 @@ function Thumbnail({ entry }: { entry: Extract<Entry, { kind: "file" }> }) {
       loading="lazy"
       decoding="async"
       onError={() => setFailed(true)}
-      className="size-full object-cover transition-transform group-hover:scale-105"
+      className="aspect-10/7 w-full bg-line object-cover"
     />
   );
 }
 
-export function ListingGrid({
-  entries,
-  onNavigate,
-  parent,
-  filesOpenInNewTab,
-}: ListingGridProps) {
+function Caption({ name, detail }: { name: string; detail: string }) {
   return (
-    <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-      {parent !== null && (
-        <li>
-          <a
-            href={`/${locationToSearch({ prefix: parent, startAfter: "" })}`}
-            onClick={(event) => {
-              event.preventDefault();
-              onNavigate(parent);
-            }}
-            className={tileClass}
-          >
-            <span className={previewClass}>
-              <FileIcon variant="folderUp" className="size-10" />
-            </span>
-            <span className="truncate text-sm font-medium text-slate-500 dark:text-slate-400">
-              ..
-            </span>
-          </a>
-        </li>
-      )}
+    <span className="flex flex-col gap-1 px-4 pt-3.5 pb-4">
+      <span title={name} className="truncate text-[0.9375rem] font-medium">
+        {name}
+      </span>
+      <span className="truncate text-[0.8125rem] text-soft">{detail}</span>
+    </span>
+  );
+}
 
+export function ListingGrid({ entries, onNavigate, filesOpenInNewTab }: ListingGridProps) {
+  return (
+    <ul
+      aria-label="Files"
+      className="grid grid-cols-2 gap-4 sm:grid-cols-[repeat(auto-fill,minmax(196px,1fr))]"
+    >
       {entries.map((entry) => (
-        <li key={entry.key}>
+        <li key={entry.key} className="min-w-0">
           {entry.kind === "folder" ? (
             <a
               href={`/${locationToSearch({ prefix: entry.key, startAfter: "" })}`}
@@ -86,16 +71,10 @@ export function ListingGrid({
               }}
               className={tileClass}
             >
-              <span className={previewClass}>
-                <FileIcon variant="folder" className="size-10" />
+              <span className="flex aspect-10/7 items-center justify-center bg-line">
+                <FolderMark className="w-16" />
               </span>
-              <span
-                title={entry.name}
-                className="truncate text-sm font-medium text-slate-800 dark:text-slate-200"
-              >
-                {entry.name}
-              </span>
-              <span className="text-xs text-slate-400 dark:text-slate-600">Folder</span>
+              <Caption name={entry.name} detail="Folder" />
             </a>
           ) : (
             <a
@@ -103,21 +82,8 @@ export function ListingGrid({
               {...(filesOpenInNewTab ? { target: "_blank", rel: "noopener noreferrer" } : {})}
               className={tileClass}
             >
-              <span className={previewClass}>
-                <Thumbnail entry={entry} />
-              </span>
-              <span
-                title={entry.name}
-                className="truncate text-sm font-medium text-slate-800 dark:text-slate-200"
-              >
-                {entry.name}
-              </span>
-              <span className="flex justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                <span>{formatSize(entry.size)}</span>
-                <span className="hidden truncate sm:inline">
-                  {formatTimestamp(entry.lastModified).slice(0, 10)}
-                </span>
-              </span>
+              <Thumbnail entry={entry} />
+              <Caption name={entry.name} detail={formatFileDetail(entry)} />
             </a>
           )}
         </li>

@@ -60,3 +60,14 @@ export function formatRelative(date: Date, now: Date = new Date()): string {
   }
   return formatter.format(0, "second");
 }
+
+/** Short localized date for display, e.g. "Dec 2, 2026". */
+export function formatDate(date: Date): string {
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+/** One-line size and date, for layouts without separate columns. */
+export function formatFileDetail(file: { size: number; lastModified: Date }): string {
+  return [formatSize(file.size), formatDate(file.lastModified)].filter(Boolean).join(", ");
+}

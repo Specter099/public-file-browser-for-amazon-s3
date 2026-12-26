@@ -75,3 +75,19 @@ export function isThumbnailable(key: string): boolean {
   if (dot === -1) return false;
   return THUMBNAILABLE.has(lower.slice(dot));
 }
+
+/** Longest extension that still fits in a file tag. */
+const MAX_LABEL_LENGTH = 5;
+
+/**
+ * Short uppercase label for a key's extension, or "FILE" when it has none that
+ * is usable: no dot, a dotfile such as `.gitignore`, or something too long.
+ */
+export function extensionLabel(key: string): string {
+  const name = key.slice(key.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  const extension = dot > 0 ? name.slice(dot + 1) : "";
+  return /^[a-z0-9]+$/i.test(extension) && extension.length <= MAX_LABEL_LENGTH
+    ? extension.toUpperCase()
+    : "FILE";
+}

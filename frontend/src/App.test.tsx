@@ -68,9 +68,10 @@ describe("listing", () => {
 
     renderApp(client);
 
-    expect(await screen.findByRole("link", { name: /photos\//i })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "photos" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /readme\.md/i })).toBeInTheDocument();
     expect(screen.getByText("2.0 KB")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "1 file, 2.0 KB" })).toBeInTheDocument();
   });
 
   it("sets the document title from the site name and prefix", async () => {
@@ -127,7 +128,7 @@ describe("navigation", () => {
 
     renderApp(client);
 
-    await user.click(await screen.findByRole("link", { name: /photos\//i }));
+    await user.click(await screen.findByRole("link", { name: "photos" }));
 
     expect(await screen.findByRole("link", { name: /cat\.jpg/i })).toBeInTheDocument();
     expect(window.location.search).toBe("?p=photos%2F");
@@ -141,12 +142,12 @@ describe("navigation", () => {
     });
 
     renderApp(client);
-    await screen.findByRole("link", { name: /photos\//i });
-    expect(screen.queryByRole("link", { name: ".." })).not.toBeInTheDocument();
+    await screen.findByRole("link", { name: "photos" });
+    expect(screen.queryByRole("link", { name: "Up one folder" })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("link", { name: /photos\//i }));
+    await user.click(screen.getByRole("link", { name: "photos" }));
 
-    expect(await screen.findByRole("link", { name: ".." })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Up one folder" })).toBeInTheDocument();
   });
 
   it("reads the initial prefix from the query string", async () => {
@@ -166,13 +167,13 @@ describe("navigation", () => {
     });
 
     renderApp(client);
-    await user.click(await screen.findByRole("link", { name: /photos\//i }));
+    await user.click(await screen.findByRole("link", { name: "photos" }));
     await screen.findByRole("link", { name: /cat\.jpg/i });
 
     window.history.pushState(null, "", "/");
     window.dispatchEvent(new PopStateEvent("popstate"));
 
-    expect(await screen.findByRole("link", { name: /photos\//i })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "photos" })).toBeInTheDocument();
   });
 
   it("renders breadcrumbs for a nested prefix", async () => {
@@ -182,11 +183,11 @@ describe("navigation", () => {
     renderApp(client);
 
     const nav = await screen.findByRole("navigation", { name: /breadcrumb/i });
-    expect(within(nav).getByRole("link", { name: "Home" })).toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "All files" })).toBeInTheDocument();
     expect(within(nav).getByRole("link", { name: "a" })).toBeInTheDocument();
-    // The current folder is the page, not a link.
-    expect(within(nav).queryByRole("link", { name: "b" })).not.toBeInTheDocument();
-    expect(within(nav).getByText("b")).toHaveAttribute("aria-current", "page");
+    // The current folder is the page title, not a link.
+    expect(screen.queryByRole("link", { name: "b" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "b" })).toBeInTheDocument();
   });
 });
 
@@ -201,9 +202,9 @@ describe("security", () => {
 
     renderApp(client);
 
-    const nav = await screen.findByRole("navigation", { name: /breadcrumb/i });
-    expect(within(nav).getByText(payload)).toBeInTheDocument();
-    expect(nav.querySelector("img")).toBeNull();
+    const title = await screen.findByRole("heading", { level: 1 });
+    expect(title).toHaveTextContent(payload);
+    expect(title.querySelector("img")).toBeNull();
     expect(document.querySelector("img[src='x']")).toBeNull();
   });
 
@@ -253,7 +254,7 @@ describe("filter", () => {
     // Case-insensitive: "re" matches "README.md".
     expect(screen.getByRole("link", { name: /README\.md/i })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /photo\.png/i })).not.toBeInTheDocument();
-    expect(screen.getByText("2 of 3 shown")).toBeInTheDocument();
+    expect(screen.getByText("2 of 3 files shown")).toBeInTheDocument();
   });
 
   it("reports when nothing matches", async () => {
@@ -276,11 +277,11 @@ describe("filter", () => {
     });
 
     renderApp(client);
-    await screen.findByRole("link", { name: /photos\//i });
+    await screen.findByRole("link", { name: "photos" });
 
     const search = screen.getByRole("searchbox", { name: /filter/i });
     await user.type(search, "photos");
-    await user.click(screen.getByRole("link", { name: /photos\//i }));
+    await user.click(screen.getByRole("link", { name: "photos" }));
 
     await screen.findByRole("link", { name: /cat\.jpg/i });
     expect(search).toHaveValue("");
@@ -306,14 +307,14 @@ describe("sorting", () => {
     const ascendingOrder = screen
       .getAllByRole("row")
       .slice(1)
-      .map((row) => row.querySelector("a")?.textContent ?? "");
+      .map((row) => row.querySelector("a [title]")?.textContent ?? "");
     expect(ascendingOrder).toEqual(["small.txt", "mid.txt", "big.txt"]);
 
     await user.click(sizeHeader);
     const descendingOrder = screen
       .getAllByRole("row")
       .slice(1)
-      .map((row) => row.querySelector("a")?.textContent ?? "");
+      .map((row) => row.querySelector("a [title]")?.textContent ?? "");
     expect(descendingOrder).toEqual(["big.txt", "mid.txt", "small.txt"]);
   });
 
@@ -332,7 +333,7 @@ describe("sorting", () => {
     );
   });
 
-  it("keeps folders above files by default", async () => {
+  it("shows folders on their own shelf, outside the file table", async () => {
     const { client } = clientFor({
       "": { folders: ["zzz-folder/"], files: [object("aaa.txt")] },
     });
@@ -340,11 +341,35 @@ describe("sorting", () => {
     renderApp(client);
     await screen.findByRole("link", { name: /aaa\.txt/i });
 
+    const shelf = screen.getByRole("list", { name: "Folders" });
+    expect(within(shelf).getByRole("link", { name: "zzz-folder" })).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("table")).queryByRole("link", { name: /zzz-folder/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("lists folders as rows above files when there are too many for the shelf", async () => {
+    const folders = Array.from({ length: 13 }, (_, index) => `z${String(index).padStart(2, "0")}/`);
+    const { client } = clientFor({ "": { folders, files: [object("aaa.txt")] } });
+
+    renderApp(client);
+    await screen.findByRole("link", { name: /aaa\.txt/i });
+
+    expect(screen.queryByRole("list", { name: "Folders" })).not.toBeInTheDocument();
     const order = screen
       .getAllByRole("row")
       .slice(1)
-      .map((row) => row.querySelector("a")?.textContent ?? "");
-    expect(order).toEqual(["zzz-folder/", "aaa.txt"]);
+      .map((row) => row.querySelector("a [title]")?.textContent ?? "");
+    expect(order).toEqual([...folders, "aaa.txt"]);
+  });
+
+  it("does not call a folder empty when it only holds folders", async () => {
+    const { client } = clientFor({ "": { folders: ["a/", "b/"] } });
+
+    renderApp(client);
+
+    expect(await screen.findByRole("heading", { name: "2 folders" })).toBeInTheDocument();
+    expect(screen.queryByText(/is empty/i)).not.toBeInTheDocument();
   });
 });
 
@@ -417,7 +442,7 @@ describe("pagination", () => {
     const order = screen
       .getAllByRole("row")
       .slice(1)
-      .map((row) => row.querySelector("a")?.textContent ?? "");
+      .map((row) => row.querySelector("a [title]")?.textContent ?? "");
     expect(order).toEqual(["nnn.txt", "zzz-folder/"]);
   });
 
