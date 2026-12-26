@@ -230,18 +230,6 @@ export function App({ config, client }: AppProps) {
             </button>
           </nav>
         )}
-
-        <footer className="pt-7 text-sm text-soft">
-          Powered by{" "}
-          <a
-            href="https://github.com/aws-samples/public-file-browser-for-amazon-s3"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline underline-offset-3 hover:text-ink"
-          >
-            Public File Browser for Amazon S3
-          </a>
-        </footer>
       </main>
     </div>
   );
