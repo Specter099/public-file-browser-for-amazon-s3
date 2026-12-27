@@ -245,7 +245,7 @@ Every value in `config.json` is a JSON string, including `filesOpenInNewTab`, so
 
 | Parameter | Default | Notes |
 |---|---|---|
-| SiteName | "AnyCompany Public Files" | Display title. 1–80 chars, `AllowedPattern` restricts to alphanumerics plus `. , ' - _ : ( )` to block HTML/JS injection at deploy time |
+| SiteName | "AnyCompany Public Files" | Display title. 1–80 chars, `AllowedPattern` restricts to alphanumerics plus `. , ' - _ : ( )` to block HTML/JS injection at deploy time. CDK: `siteName` in `cdk/cdk.json` replaces this parameter, and is how this deployment is named |
 | FilesOpenTabMode | "In New Tab" | `In New Tab` or `In Same Tab` |
 | VisibleStorageClasses | "STANDARD,STANDARD_IA,ONEZONE_IA,REDUCED_REDUNDANCY,INTELLIGENT_TIERING,GLACIER_IR" | Which storage classes to show. Hidden is not private; `AllowedPattern` `^[A-Z_]+(,[A-Z_]+)*$` |
 | CrossOriginRestriction | "*" | CORS origin. `*` on first deploy, then the `FileBrowserURL` output (no trailing slash) |

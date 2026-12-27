@@ -15,6 +15,7 @@
     ]
   },
   "context": {
+    "siteName": "Public Files",
     "domainName": "files.thelauerfam.com",
     "hostedZoneName": "thelauerfam.com",
     "hostedZoneId": "Z03182223J9MCRROVG2FB",
