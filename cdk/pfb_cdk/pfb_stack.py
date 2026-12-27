@@ -32,12 +32,15 @@ from aws_cdk import (
     Stack,
     Validations,
 )
+from aws_cdk import aws_certificatemanager as acm
 from aws_cdk import aws_cloudfront as cloudfront
 from aws_cdk import aws_cloudfront_origins as origins
 from aws_cdk import aws_cognito as cognito
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
+from aws_cdk import aws_route53 as route53
+from aws_cdk import aws_route53_targets as targets
 from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
@@ -62,6 +65,11 @@ _CF_LOG_PREFIX = "cloudfront"
 
 # Context key choosing how buckets are named; see _bucket_naming.
 _BUCKET_NAMING_CONTEXT = "bucketNaming"
+
+# Context keys for an optional custom domain: all three, or none. Without one
+# the site uses the default cloudfront.net certificate, whose minimum TLS
+# version AWS fixes at TLS 1.0.
+_DOMAIN_CONTEXT = ("domainName", "hostedZoneName", "hostedZoneId")
 
 # Uploaded files share the site's origin, so script inside an uploaded HTML or
 # SVG file would run as the site: it could register a service worker and replace
@@ -101,11 +109,12 @@ class PublicFileBrowserStack(Stack):
 
         params = self._create_parameters()
         unique = self._unique_suffix()
+        domain_name, zone, certificate = self._custom_domain()
 
         logging_bucket = self._create_logging_bucket(unique)
         website_bucket = self._create_website_bucket(unique, logging_bucket)
         files_bucket = self._create_files_bucket(
-            unique, logging_bucket, params["cross_origin_restriction"]
+            unique, logging_bucket, params["cross_origin_restriction"], domain_name
         )
 
         oac = cloudfront.S3OriginAccessControl(
@@ -128,7 +137,20 @@ class PublicFileBrowserStack(Stack):
             self._create_files_headers_policy(unique),
             self._create_site_headers_policy(unique, files_bucket),
             self._create_files_cache_policy(unique),
+            domain_name,
+            certificate,
         )
+        if domain_name:
+            target = route53.RecordTarget.from_alias(
+                targets.CloudFrontTarget(distribution)
+            )
+            for record_id, record in (
+                ("AliasRecord", route53.ARecord),
+                ("AliasRecordV6", route53.AaaaRecord),
+            ):
+                record(
+                    self, record_id, zone=zone, record_name=domain_name, target=target
+                )
         self._create_cloudfront_log_delivery(unique, distribution, logging_bucket)
 
         identity_pool, unauth_role = self._create_cognito(unique, files_bucket)
@@ -150,7 +172,7 @@ class PublicFileBrowserStack(Stack):
             self,
             "FileBrowserURL",
             description="The web URL for the deployed Public File Browser for Amazon S3 solution",
-            value=f"https://{distribution.distribution_domain_name}",
+            value=f"https://{domain_name or distribution.distribution_domain_name}",
         )
         # Construct ID can't be "PublicFilesBucket" - it collides with the
         # bucket construct of the same name. override_logical_id() keeps the
@@ -266,6 +288,26 @@ class PublicFileBrowserStack(Stack):
             "visible_storage_classes": visible_storage_classes,
             "cross_origin_restriction": cross_origin_restriction,
         }
+
+    def _custom_domain(
+        self,
+    ) -> tuple[str | None, route53.IHostedZone | None, acm.ICertificate | None]:
+        values = [self.node.try_get_context(key) for key in _DOMAIN_CONTEXT]
+        if not any(values):
+            return None, None, None
+        if not all(values):
+            raise ValueError(f"Set all of {', '.join(_DOMAIN_CONTEXT)}, or none")
+        domain_name, zone_name, zone_id = values
+        zone = route53.HostedZone.from_hosted_zone_attributes(
+            self, "Zone", hosted_zone_id=zone_id, zone_name=zone_name
+        )
+        certificate = acm.Certificate(
+            self,
+            "Certificate",
+            domain_name=domain_name,
+            validation=acm.CertificateValidation.from_dns(zone),
+        )
+        return domain_name, zone, certificate
 
     def _unique_suffix(self) -> str:
         # Matches the SAM template's
@@ -403,6 +445,7 @@ class PublicFileBrowserStack(Stack):
         unique: str,
         logging_bucket: s3.Bucket,
         cross_origin_restriction: CfnParameter,
+        domain_name: str | None,
     ) -> s3.Bucket:
         return s3.Bucket(
             self,
@@ -435,7 +478,12 @@ class PublicFileBrowserStack(Stack):
                     # this to the FileBrowserURL output once it's known, since
                     # the CORS rule can't reference the CloudFront distribution
                     # it's deployed alongside without a circular dependency.
-                    allowed_origins=[cross_origin_restriction.value_as_string],
+                    # A custom domain is known up front, so it is always allowed;
+                    # the parameter keeps the cloudfront.net address working.
+                    allowed_origins=[
+                        cross_origin_restriction.value_as_string,
+                        *([f"https://{domain_name}"] if domain_name else []),
+                    ],
                     exposed_headers=["ETag"],
                     max_age=3600,
                 )
@@ -541,6 +589,8 @@ class PublicFileBrowserStack(Stack):
         files_headers_policy: cloudfront.ResponseHeadersPolicy,
         site_headers_policy: cloudfront.ResponseHeadersPolicy,
         files_cache_policy: cloudfront.CachePolicy,
+        domain_name: str | None,
+        certificate: acm.ICertificate | None,
     ) -> cloudfront.Distribution:
         distribution = cloudfront.Distribution(
             self,
@@ -572,10 +622,12 @@ class PublicFileBrowserStack(Stack):
             enable_ipv6=True,
             # Uncomment to restrict access to the US, as in the SAM template.
             # geo_restriction=cloudfront.GeoRestriction.allowlist("US"),
-            #
-            # With a custom domain (domain_names + certificate), also set
-            # minimum_protocol_version to TLS_V1_2_2025. The default
-            # cloudfront.net certificate ignores that setting.
+            domain_names=[domain_name] if domain_name else None,
+            certificate=certificate,
+            # The default cloudfront.net certificate ignores this setting.
+            minimum_protocol_version=(
+                cloudfront.SecurityPolicyProtocol.TLS_V1_3_2025 if certificate else None
+            ),
         )
         _suppress_nag(
             distribution,
@@ -589,12 +641,16 @@ class PublicFileBrowserStack(Stack):
                 "Access logs are delivered through standard logging v2, which "
                 "this rule does not recognise.",
             ),
-            (
-                "AwsSolutions-CFR4",
-                "The minimum TLS version cannot be set on the default "
-                "cloudfront.net certificate.",
-            ),
         )
+        if certificate is None:
+            _suppress_nag(
+                distribution,
+                (
+                    "AwsSolutions-CFR4",
+                    "The minimum TLS version cannot be set on the default "
+                    "cloudfront.net certificate.",
+                ),
+            )
         return distribution
 
     def _create_cloudfront_log_delivery(
