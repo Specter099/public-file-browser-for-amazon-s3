@@ -27,6 +27,7 @@ _CDK_JSON = json.loads(
 # This deployment's own name. Left out so the shared template covers the SiteName
 # parameter; the name itself has its own tests.
 _SITE_NAME = _CDK_JSON["context"].pop("siteName")
+_NO_DOMAIN = {"domainName": "", "hostedZoneName": "", "hostedZoneId": ""}
 
 
 def _bucket_name_prefix(bucket_resource: dict) -> str:
@@ -41,7 +42,7 @@ def template() -> Template:
     # Bundling the seed Lambda's dependencies runs once per Template.from_stack
     # call, so this fixture is module-scoped: every test in this file shares
     # one synth instead of re-running pip install per test.
-    app = cdk.App(context=_CDK_JSON["context"])
+    app = cdk.App(context=_CDK_JSON["context"] | _NO_DOMAIN)
     stack = PublicFileBrowserStack(app, "TestPublicFileBrowserStack")
     return Template.from_stack(stack)
 
@@ -664,6 +665,65 @@ def test_file_browser_url_output_uses_distribution_domain_name(template: Templat
         "FileBrowserURL",
         {"Value": Match.object_like({"Fn::Join": Match.any_value()})},
     )
+
+
+# ----------------------------------------------------------------------
+# Custom domain
+# ----------------------------------------------------------------------
+def _domain_stack(**context) -> PublicFileBrowserStack:
+    context = _CDK_JSON["context"] | {"aws:cdk:bundling-stacks": []} | context
+    return PublicFileBrowserStack(cdk.App(context=context), "DomainStack")
+
+
+def test_custom_domain_requires_tls_1_3():
+    template = Template.from_stack(_domain_stack())
+    domain = _CDK_JSON["context"]["domainName"]
+    template.has_resource_properties(
+        "AWS::CloudFront::Distribution",
+        {
+            "DistributionConfig": {
+                "Aliases": [domain],
+                "ViewerCertificate": {
+                    "MinimumProtocolVersion": "TLSv1.3_2025",
+                    "SslSupportMethod": "sni-only",
+                },
+            }
+        },
+    )
+    template.resource_count_is("AWS::CertificateManager::Certificate", 1)
+    for record_type in ("A", "AAAA"):
+        template.has_resource_properties(
+            "AWS::Route53::RecordSet", {"Name": f"{domain}.", "Type": record_type}
+        )
+    template.has_output("FileBrowserURL", {"Value": f"https://{domain}"})
+
+
+def test_custom_domain_may_list_files():
+    # Listings are cross-origin calls to S3: without this the site loads but
+    # shows no files.
+    domain = _CDK_JSON["context"]["domainName"]
+    Template.from_stack(_domain_stack()).has_resource_properties(
+        "AWS::S3::Bucket",
+        {
+            "CorsConfiguration": {
+                "CorsRules": [
+                    Match.object_like(
+                        {
+                            "AllowedOrigins": [
+                                {"Ref": "CrossOriginRestriction"},
+                                f"https://{domain}",
+                            ]
+                        }
+                    )
+                ]
+            }
+        },
+    )
+
+
+def test_partial_domain_settings_are_rejected():
+    with pytest.raises(Exception, match="hostedZoneId"):
+        _domain_stack(hostedZoneId="")
 
 
 # ----------------------------------------------------------------------

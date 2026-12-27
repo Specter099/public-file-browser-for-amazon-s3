@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Custom domain for the CDK stack (`domainName`, `hostedZoneName` and
+  `hostedZoneId` in `cdk.json`), which requires TLS 1.3.
 - Budget and server-error alerts by email, created when the new `AlertEmail`
   parameter is set. `MonthlyBudgetUSD` sets the amount.
 - A Content-Security-Policy for the web interface, and one that stops scripts in
@@ -94,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which SAM had been attaching despite the template's intent.
 
 ### Removed
+- The "Powered by Public File Browser for Amazon S3" line at the bottom of the page.
 - The `website/` directory and its committed vendor libraries, superseded by
   `frontend/`.
 

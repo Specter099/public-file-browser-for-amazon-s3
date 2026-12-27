@@ -592,7 +592,7 @@ Resources:
       # SHA-256 of seed_s3_data/website.zip, written by `npm run bundle`.
       # CloudFormation calls the function again only when a property changes, so
       # this is what makes a rebuilt bundle deploy.
-      SiteBundleHash: '640ca74343cca64f581e2eb432e17d70373b09109c43b525fbc8837e79046e83'
+      SiteBundleHash: 'fdf6d6eb8a8f5b9ae43dfca00beafa1475a1a67f2a21962d918857d3c6e9ef0c'
   CognitoIdentityPool:
     Type: AWS::Cognito::IdentityPool
     Metadata:

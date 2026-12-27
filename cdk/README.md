@@ -48,6 +48,10 @@ cdk deploy
 # the same two-pass requirement as the SAM template (see root CLAUDE.md).
 cdk deploy --parameters CrossOriginRestriction=https://d111111abcdef8.cloudfront.net
 
+# Custom domain: set domainName, hostedZoneName and hostedZoneId in cdk.json. The
+# site then requires TLS 1.3. Clear all three to use the cloudfront.net address,
+# whose certificate AWS fixes at a TLS 1.0 minimum.
+
 # Alerts by email: a monthly budget, and an alarm on server errors
 cdk deploy --parameters AlertEmail=<you@example.com> --parameters MonthlyBudgetUSD=10
 
