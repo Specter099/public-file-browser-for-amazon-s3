@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Custom domain for the CDK stack (`domainName`, `hostedZoneName` and
+  `hostedZoneId` in `cdk.json`), which requires TLS 1.3.
 - Budget and server-error alerts by email, created when the new `AlertEmail`
   parameter is set. `MonthlyBudgetUSD` sets the amount.
 - A Content-Security-Policy for the web interface, and one that stops scripts in

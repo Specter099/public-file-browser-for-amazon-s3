@@ -15,6 +15,9 @@
     ]
   },
   "context": {
+    "domainName": "files.thelauerfam.com",
+    "hostedZoneName": "thelauerfam.com",
+    "hostedZoneId": "Z03182223J9MCRROVG2FB",
     "@aws-cdk-containers/ecs-service-extensions:enableDefaultLogDriver": true,
     "@aws-cdk/aws-apigateway:authorizerChangeDeploymentLogicalId": true,
     "@aws-cdk/aws-apigateway:disableCloudWatchRole": true,
