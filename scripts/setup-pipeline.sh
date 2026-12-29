@@ -35,12 +35,15 @@ if [ -z "${PIPELINE_CONNECTION_ARN:-}" ]; then
 fi
 export PIPELINE_CONNECTION_ARN
 
-python3 -m venv .venv
+# --clear: an old environment may belong to a Python that is gone.
+python3 -m venv --clear .venv
 .venv/bin/pip install --quiet -r requirements-pipeline.txt
-PATH="$PWD/.venv/bin:$PATH"
 
 cli=$(sed -nE 's/^CDK_CLI_VERSION = "([0-9.]+)"$/\1/p' pipeline_stack.py)
-npx --yes "aws-cdk@$cli" -a "python3 pipeline_app.py" deploy PublicFileBrowserPipeline \
+# The full path to Python: npx may run a CDK CLI from Homebrew, which puts its own
+# Python first on the PATH.
+npx --yes "aws-cdk@$cli" -a "'$PWD/.venv/bin/python3' pipeline_app.py" \
+  deploy PublicFileBrowserPipeline \
   --require-approval never
 
 echo
