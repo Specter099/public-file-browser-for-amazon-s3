@@ -206,8 +206,8 @@ class PublicFileBrowserStack(Stack):
     def _site_name(self) -> str:
         """The site's title: "siteName" from cdk.json, or the SiteName parameter.
 
-        A parameter's default applies only when a stack is created, and the CD
-        workflow passes no parameters, so changing it never renames a deployed
+        A parameter's default applies only when a stack is created, and the
+        pipeline passes no parameters, so changing it never renames a deployed
         site. A name in cdk.json does. The parameter is then left out, so there
         is only one place to set the name.
         """

@@ -2,9 +2,9 @@
 name: CI
 
 # Per the org trigger convention (Specter099/.github CLAUDE.md): checks run on
-# pull_request only. `push: [main]` is reserved for deploy, and branch
-# protection — not re-execution — is what gates the merge. A workflow that
-# triggered on both would double-run every check at merge time (WF014).
+# pull_request only, and branch protection gates the merge. Nothing here deploys:
+# a merge starts the CodePipeline in pipeline_stack.py, which waits for a
+# person's approval (docs/pipeline.md).
 on:
   pull_request:
     branches: [main]
@@ -37,7 +37,7 @@ jobs:
       frontend-dir: frontend
       infra-dir: cdk
       environment: review
-      # Keep equal to cd.yml. Overrides the CDK_CLI_VERSION repository variable.
+      # Keep equal to CDK_CLI_VERSION in pipeline_stack.py. Overrides the CDK_CLI_VERSION repository variable.
       cdk-version: '2.1152.0'
       # This repo has no CI_LOGS_BUCKET / CI_LOGS_LOG_GROUP configured, so log
       # shipping would only add tee/tar/S3 overhead to every run.
@@ -119,6 +119,11 @@ jobs:
       - name: Synthesize with the CDK CLI that deploys
         run: ./scripts/check-cdk-synth.sh
 
+      - name: Test the deploy pipeline
+        run: |
+          pip install -r requirements-pipeline.txt
+          python -m pytest tests/pipeline
+
       - name: Install frontend dependencies
         run: npm ci --prefix frontend
 
@@ -129,7 +134,7 @@ jobs:
         run: npm audit --omit=dev --prefix frontend
 
       # The deployed website bundle is the committed
-      # sam/seed_s3_data/website.zip, not whatever the CD job builds. A change
+      # sam/seed_s3_data/website.zip, not something the pipeline builds. A change
       # under frontend/ committed without `npm run bundle` silently ships stale
       # assets — and the SAM Lambda tests, which read that zip, would be
       # testing the old build too. Same script the local gate runs, so the two

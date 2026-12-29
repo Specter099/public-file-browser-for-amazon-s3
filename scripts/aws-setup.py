@@ -3,11 +3,10 @@
 # SPDX-License-Identifier: MIT-0
 """One-time setup that cannot be done from a pull request.
 
-  github   Let pull requests read the stack, and only the main branch deploy it.
-           Creates a read-only IAM role for CI, stores its ARN in GitHub, limits
-           the `production` environment to protected branches, requires the
-           "CI Passed" check before merging, turns on Dependabot, and reports
-           IAM roles this repository could assume from any branch.
+  github   Let pull requests read the stack. Creates a read-only IAM role for CI,
+           stores its ARN in GitHub, requires the "CI Passed" check before
+           merging, turns on Dependabot, and reports IAM roles this repository
+           could assume from any branch.
 
   stack    Finish configuring a deployed stack: alert email and budget, the CORS
            origin (instead of a second deploy by hand), and the storage classes
@@ -160,7 +159,6 @@ def configure_github(_args: argparse.Namespace) -> None:
     print(f"    the {STACK} template, for pull request checks")
     print("  - create the GitHub environment `review` and the repository secret")
     print("    AWS_REVIEW_ROLE_ARN")
-    print("  - allow only protected branches to use the `production` environment")
     print(f"  - require the `{REQUIRED_CHECK}` check before merging to main")
     print("  - turn on Dependabot alerts and security updates")
     confirm("Continue?")
@@ -221,39 +219,11 @@ def configure_github(_args: argparse.Namespace) -> None:
         name,
         stdin=f"arn:aws:iam::{account}:role/{REVIEW_ROLE}",
     )
-    restrict_production(name)
     require_ci(name)
     run("gh", "api", "-X", "PUT", f"repos/{name}/vulnerability-alerts")
     run("gh", "api", "-X", "PUT", f"repos/{name}/automated-security-fixes")
     print("\nDone. Pull request checks now use the read-only role.")
     report_loose_roles(name)
-
-
-def restrict_production(name: str) -> None:
-    path = f"repos/{name}/environments/production"
-    body: dict = {
-        "deployment_branch_policy": {
-            "protected_branches": True,
-            "custom_branch_policies": False,
-        }
-    }
-    # This call replaces every setting, so carry over the ones already there.
-    try:
-        rules = run("gh", "api", path).get("protection_rules", [])
-    except CommandError as error:
-        if "404" not in str(error):
-            raise
-        rules = []
-    for rule in rules:
-        if rule["type"] == "wait_timer":
-            body["wait_timer"] = rule["wait_timer"]
-        elif rule["type"] == "required_reviewers":
-            body["prevent_self_review"] = rule.get("prevent_self_review", False)
-            body["reviewers"] = [
-                {"type": item["type"], "id": item["reviewer"]["id"]}
-                for item in rule["reviewers"]
-            ]
-    run("gh", "api", "-X", "PUT", path, "--input", "-", stdin=json.dumps(body))
 
 
 def require_ci(name: str) -> None:
@@ -342,8 +312,7 @@ def report_loose_roles(name: str) -> None:
     for role, found in loose.items():
         print(f"  {role}: {', '.join(found)}")
     print(
-        "If one of them deploys this site, change that subject in its trust policy to\n"
-        f"  repo:{name}:environment:production\n"
+        "This repository needs none of them: a CodePipeline deploys the site.\n"
         "They were left alone because other repositories may rely on them."
     )
 

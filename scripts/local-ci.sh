@@ -79,6 +79,7 @@ ci.yml job: bundle   (this repo — "Repo Invariants")
   cfn-lint                cfn-lint sam/template.yaml
   pip-audit (lambda)      pip-audit -r sam/seed_s3_data/requirements.txt
   cdk synth (deploy CLI)  scripts/check-cdk-synth.sh
+  pipeline pytest         pytest tests/pipeline/
   npm audit               npm audit --omit=dev --prefix frontend
   bundle freshness        scripts/check-bundle-freshness.sh
 
@@ -305,6 +306,12 @@ else
   run "cdk synth (deploy CLI)" required ./scripts/check-cdk-synth.sh
 fi
 
+if have_py pytest && have_py specter_pipeline; then
+  run "pipeline pytest" required python3 -m pytest tests/pipeline/ -q
+else
+  missing "pipeline pytest" "pip install -r requirements-pipeline.txt"
+fi
+
 if [ "$FAST" = 1 ]; then
   skip "npm audit" "--fast"
 else
@@ -331,7 +338,7 @@ else
 fi
 
 if have actionlint; then
-  run "actionlint" advisory actionlint -no-color -shellcheck= .github/workflows/ci.yml .github/workflows/cd.yml
+  run "actionlint" advisory actionlint -no-color -shellcheck= .github/workflows/ci.yml
 else
   skip "actionlint" "go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7"
 fi

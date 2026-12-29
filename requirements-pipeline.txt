@@ -1,0 +1,5 @@
+# The pipeline that deploys this site (pipeline_stack.py). aws-cdk-lib comes from
+# the site's own pin, so both always use the same version. The construct is
+# pinned to a commit, because a tag or branch can move.
+-r cdk/requirements.txt
+specter-pipeline @ git+https://github.com/Specter099/cdk-pipeline-construct.git@117865f21175ac3da58829babd33aca1b1480164  # v0.15.0
