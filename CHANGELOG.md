@@ -13,19 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Content-Security-Policy for the web interface, and one that stops scripts in
   uploaded files from running. Uploaded files share the site's origin, so such a
   script could previously take over the site for whoever opened the file.
-- CD checks the live site with `sam/verify.sh` after every deploy.
+- Every deploy of this repository's own site is checked with `sam/verify.sh`.
 - `scripts/check-cdk-synth.sh`: CI synthesizes with the CDK CLI version that
   deploys, so an `aws-cdk-lib` bump the CLI cannot read fails before the merge.
-- `scripts/aws-setup.py`: read-only AWS access for pull request checks, deploy
-  access for protected branches only, and settings for a deployed stack.
+- `scripts/aws-setup.py`: read-only AWS access for pull request checks, and
+  settings for a deployed stack.
 - Dependabot, `cfn-lint`, `cdk-nag`, and audits of the Lambda's and the
   frontend's production dependencies.
 - CDK: optional account-regional bucket names for new stacks.
 - CDK: `siteName` in `cdk.json` names the site, so a rename is a pull request.
   Set to "Public Files" for this deployment.
-- GitHub Actions CI and CD (`.github/workflows/ci.yml`, `.github/workflows/cd.yml`)
-  built on the org's shared reusable workflows in `Specter099/.github`. CI runs on
-  pull requests only; CD runs on push to `main` and does not re-run the CI suite.
+- GitHub Actions CI (`.github/workflows/ci.yml`), built on the org's shared
+  reusable workflows in `Specter099/.github`. It runs on pull requests only.
+- A CodePipeline that deploys this repository's own site after a person approves
+  (`docs/pipeline.md`). No GitHub Actions workflow deploys any more.
 - `scripts/local-ci.sh` — the pre-PR gate. Each required stage mirrors a CI step,
   and `scripts/check_ci_parity.py` fails the build if the two drift apart.
 - `scripts/check-bundle-freshness.sh` — fails CI when the committed

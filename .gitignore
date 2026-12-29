@@ -244,6 +244,7 @@ samconfig.toml
 
 # AWS CDK
 cdk/cdk.out/
+/cdk.out/
 cdk.context.json
 
 # Frontend build output (staged as build/website/, then zipped into

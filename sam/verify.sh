@@ -94,7 +94,7 @@ fi
 
 # 3. http -> https redirect
 http_url="http://${url#https://}"
-location=$(curl -sSI "$http_url/" 2>/dev/null | awk -F': ' 'BEGIN{IGNORECASE=1} tolower($1)=="location"{print $2}' | tr -d '\r\n' | head -c 200)
+location=$(curl -sSI "$http_url/" 2>/dev/null | grep -i '^location:' | cut -d' ' -f2- | tr -d '\r\n' | head -c 200)
 if [[ "$location" =~ ^https:// ]]; then
   check "http://... redirects to $location" ok
 else
@@ -127,11 +127,13 @@ fi
 sri_mismatches=0
 sri_verified=0
 # Pair each asset URL with the integrity value declared on the same tag.
+sri_pairs=$(grep -oE '(src|href)="[^"]+"[^>]*integrity="sha384-[A-Za-z0-9+/=]+"' "$body_file" \
+  | sed -E 's/^(src|href)="([^"]+)".*integrity="([^"]+)".*$/\2 \3/')
 while read -r asset_path declared; do
   [[ -z "$asset_path" || -z "$declared" ]] && continue
   asset_body=$(mktemp)
   if curl -fsSL -o "$asset_body" "$url$asset_path" 2>/dev/null; then
-    actual="sha384-$(openssl dgst -sha384 -binary "$asset_body" | openssl base64 -A)"
+    actual="sha384-$(python3 -c 'import base64,hashlib,sys; print(base64.b64encode(hashlib.sha384(open(sys.argv[1],"rb").read()).digest()).decode())' "$asset_body")"
     if [[ "$actual" == "$declared" ]]; then
       sri_verified=$((sri_verified + 1))
     else
@@ -144,8 +146,7 @@ while read -r asset_path declared; do
     printf '       %s could not be fetched\n' "$asset_path" >&2
   fi
   rm -f "$asset_body"
-done < <(grep -oE '(src|href)="[^"]+"[^>]*integrity="sha384-[A-Za-z0-9+/=]+"' "$body_file" \
-  | sed -E 's/^(src|href)="([^"]+)".*integrity="([^"]+)".*$/\2 \3/')
+done <<<"$sri_pairs"
 
 if (( sri_mismatches == 0 && sri_verified > 0 )); then
   check "SRI: $sri_verified served asset(s) match their declared digest" ok

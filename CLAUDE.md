@@ -41,6 +41,8 @@
 │   │   └── lambda_bundling.py  # non-Docker asset bundling for the seed_s3_data Lambda
 │   └── tests/unit/
 │       └── test_pfb_stack.py   # pytest tests using aws_cdk.assertions, plus cdk-nag
+├── pipeline_app.py, pipeline_stack.py  # CodePipeline that deploys this repo's own site (docs/pipeline.md)
+├── tests/pipeline/             # its tests
 ├── scripts/                    # CI gate and checks; aws-setup.py is one-time AWS/GitHub setup
 └── docs/                       # Architecture diagram and screenshots
 ```
@@ -147,24 +149,28 @@ Workflows call the org's shared reusable workflows from `Specter099/.github`:
 | Workflow | Trigger | Jobs |
 |---|---|---|
 | `.github/workflows/ci.yml` | `pull_request: [main]` | `review` (static-site-review: eslint, vitest, build, cdk pytest, pip-audit, synth, diff-as-PR-comment), `python` (python-ci: ruff, gitleaks, bandit, Lambda tests), `bundle` (repo-specific invariants, cfn-lint, Lambda and frontend dependency audits) |
-| `.github/workflows/cd.yml` | `push: [main]` + `workflow_dispatch` | `deploy` (static-site-deploy: npm build then `cdk deploy`), then `verify` (`sam/verify.sh` against the live URL) |
+
+A merge to `main` starts the CodePipeline in `pipeline_stack.py`: it builds the CDK app once, runs a few gates, waits
+for a person's approval, deploys, and runs `sam/verify.sh` against the live site. Read `docs/pipeline.md` before
+changing it. Never approve a deploy yourself. No GitHub Actions workflow deploys, and none may
+(`tests/pipeline/` enforces it).
 
 Conventions this follows, from the org's `CLAUDE.md` and the 2026-07-26 CI/CD
 consistency spec:
 
-- **CI is PR-only; CD is push-to-main only.** A workflow must never trigger on
-  both — that double-runs every check at merge (invariant WF014). The merge gate
-  is branch protection, so CD deliberately does not re-run lint/tests (WF013).
+- **CI is PR-only** (invariant WF014). The merge gate is branch protection, so the
+  pipeline repeats only the checks on what it deploys, not the lint and frontend tests.
 - **`ci.yml` has no `paths-ignore`, deliberately.** The `gate` job ("CI Passed")
   is the required status check on `main`, and a required check that never starts
   blocks the pull request forever. Add new jobs to its `needs`.
 - **The `review` job uses its own AWS role** (secret `AWS_REVIEW_ROLE_ARN`,
   environment `review`), which can only read the stack's template. It runs code
-  from the pull request, so it must never get the deploy role. The `production`
-  environment, which holds the deploy role, is limited to protected branches.
+  from the pull request, so it must never get a role that can deploy.
   `scripts/aws-setup.py github` creates all of this.
+- **The pipeline runs nothing for pull requests**, because this repository is public.
+  Never put an account ID, an ARN that holds one, or an email address in it.
 - Callers name the one secret a workflow needs; no `secrets: inherit`.
-- `enable-ci-logs: false` on both callers — this repo has no `CI_LOGS_BUCKET` /
+- `enable-ci-logs: false` on the callers — this repo has no `CI_LOGS_BUCKET` /
   `CI_LOGS_LOG_GROUP` configured, so log shipping would be pure overhead.
 - `concurrency` on the CI workflow so superseded PR pushes cancel.
 
@@ -182,8 +188,8 @@ Two things to know before changing any of this:
 
 Dependabot (`.github/dependabot.yml`) also bumps npm and pip packages weekly. A
 frontend bump needs `npm run bundle` on its branch before CI passes. An
-`aws-cdk-lib` bump may need a newer CDK CLI: set `cdk-version` in both `ci.yml`
-and `cd.yml` (`scripts/check-cdk-synth.sh` fails when it is too old or they differ).
+`aws-cdk-lib` bump may need a newer CDK CLI: set `cdk-version` in `ci.yml`
+and `CDK_CLI_VERSION` in `pipeline_stack.py` (`scripts/check-cdk-synth.sh` fails when it is too old or they differ).
 
 ### Other checks used in review
 
@@ -278,7 +284,7 @@ Known items intentionally deferred (they change behavior or deploy semantics and
 
 - **Linting is enforced in CI.** TypeScript/React: ESLint flat config (`frontend/eslint.config.js`) with `typescript-eslint`'s type-aware rules. Python: `ruff` (check + format), configured in `ruff.toml`. Both are pinned — `ruff` exactly in `requirements-dev.txt`, because ruff changes its default rule set between minor releases and an unpinned linter means local and CI enforce different rules. TypeScript also runs strict, with `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`. Match surrounding style: 2-space indent and double quotes in TS/TSX, 4-space in Python.
 - **`frontend` pins TypeScript to 5.x deliberately.** `typescript-eslint` has no release supporting TypeScript 7 (peer range caps below 6.1), so TS 7 would mean no ESLint at all — the parser cannot read `.tsx` without it. Revisit when `typescript-eslint` ships TS 7 support.
-- **CI/CD runs on GitHub Actions** via the org's shared reusable workflows; see the CI/CD section above. `scripts/local-ci.sh` is the pre-PR gate and is meant to stay in lockstep with `ci.yml`.
+- **Pull request checks run on GitHub Actions** via the org's shared reusable workflows; see the CI/CD section above. `scripts/local-ci.sh` is the pre-PR gate and is meant to stay in lockstep with `ci.yml`.
 - **Security annotations** — Python files use `# nosec` comments for bandit suppression (`hardcoded_tmp_directory`, `assert_used`). Keep them when moving that code.
 - **Infrastructure suppressions** — `template.yaml` resources carry `cfn_nag` / `cdk_nag` / `checkov` suppression metadata with written justifications. Preserve the reasons if you touch those resources.
 - **Frontend dependencies come from npm** — `frontend/node_modules/` is gitignored and `package-lock.json` is committed. The pre-rebuild practice of committing vendored minified libraries is gone.
@@ -301,7 +307,8 @@ Known items intentionally deferred (they change behavior or deploy semantics and
 | Tests — frontend | `frontend/src/**/*.test.ts(x)` |
 | Tests — SAM Lambda | `sam/tests/unit/test_seed_s3_data.py` |
 | Tests — CDK stack | `cdk/tests/unit/test_pfb_stack.py` |
-| CI / CD pipelines | `.github/workflows/ci.yml`, `.github/workflows/cd.yml` |
+| Pull request checks | `.github/workflows/ci.yml` |
+| The pipeline that deploys | `pipeline_app.py`, `pipeline_stack.py`, `docs/pipeline.md` (+ `tests/pipeline/`) |
 | The pre-PR gate | `scripts/local-ci.sh` (+ `scripts/check_ci_parity.py`) |
 | One-time AWS and GitHub setup | `scripts/aws-setup.py` |
 | Deployed-artifact drift guard | `scripts/check-bundle-freshness.sh` |
@@ -311,7 +318,7 @@ Known items intentionally deferred (they change behavior or deploy semantics and
 ## Important Notes
 
 - **After modifying anything under `frontend/`, run `npm run bundle` from `frontend/` and commit the regenerated `sam/seed_s3_data/website.zip`.** The Lambda reads the zip, not the source tree, so an un-rebuilt zip silently deploys stale assets — and the SAM pytest suite will be testing stale assets too. `npm run bundle` builds, verifies SRI digests, and rewrites the zip in one step. CI enforces this: the `bundle` job runs `scripts/check-bundle-freshness.sh`, which rebuilds and compares the archive entry-by-entry (content, not a checksum of the zip file — zip embeds timestamps, so identical inputs still differ byte-for-byte).
-- **The CD workflow does not rebuild the zip.** It runs `npm run build` and then `cdk deploy`, and the CDK asset bundles the *committed* `website.zip`. The freshness check in CI is what makes that safe.
+- **The pipeline does not rebuild the zip.** The CDK asset bundles the *committed* `website.zip`. The freshness check, in CI and again in the pipeline's `website-bundle` gate, is what makes that safe.
 - The seeding Lambda's *create* is non-destructive: if the website bucket already has any object it returns early. A stack *update* that changes any of its properties **overwrites the site**, including files customized by hand in the bucket. Old versions are kept for 90 days.
 - The `samconfig.toml` file (SAM deployment config) and `.aws-sam/` are gitignored.
 - S3 buckets have encryption, versioning, and a 90-day noncurrent-version expiry configured in the SAM template. The logging bucket has `DeletionPolicy: Retain`, and its logs expire after 90 days.
